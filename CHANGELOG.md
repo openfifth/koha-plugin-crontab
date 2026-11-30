@@ -9,12 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Chained steps.** A job can run several approved commands in order, each only if the previous one succeeded (`&&`), so ordering holds even when a step overruns its slot. The job form lists the steps, with add, edit, reorder and remove. The steps are stored in the job block (`# @step-N:`); the plugin renders the `&&` joins itself, and a command typed with `&&` is still refused. Every step goes through the same checks as a single command (script policy, required options and arguments, `non_repeatable`, `allowed_hours`) when a job is added, updated, enabled or migrated and when a backup is restored. A chain whose crontab line no longer matches its recorded steps (hand-edited) is flagged, cannot be enabled and blocks a restore.
 - **`$(date +FORMAT)` in command arguments** (for example `--expired_before=$(date +%F)`). It is a closed grammar, not general command substitution: exactly `date +FORMAT`, no options such as `-d`, numeric strftime conversions and plain separators only, never in single quotes, never as the script or part of an option name. The UI marks the token in job displays.
+- REST: jobs accept `steps` (a list, at most 10) as an alternative to `command`, and return `steps` on every job. `command` is unchanged for single-command jobs; sending both is refused. `policy_violations` can now include `steps_mismatch`.
 
 ### Changed
 
 - **`%` is now escaped for cron by the plugin.** Cron treats an unescaped `%` as a newline; the plugin now writes every `%` in a command as `\%` and reads it back as `%`, so commands are typed and shown with a plain `%`. A `\%` sent by an older client is taken as `%`, so the written line is the same as before. A command that was saved with a bare `%` (which cron split into stdin) is written escaped the next time the job is saved.
-- A word starting with an unquoted `#` is refused in a command: the shell would treat it as a comment and silently drop the rest of the line.
+- A word starting with an unquoted `#` is refused in a command: the shell would treat it as a comment and silently drop the rest of the line (which, in a chain, would skip the later steps).
 - The parameter builder no longer escapes `%` itself and writes a value containing `$(date +...)` bare or in double quotes.
 
 ## [1.11.1] - 2026-11-25

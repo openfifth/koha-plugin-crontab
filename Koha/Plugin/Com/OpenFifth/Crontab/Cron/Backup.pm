@@ -223,14 +223,15 @@ sub restore_errors {
 
         next unless $job->{enabled};
 
-        my $validation = $script_model->validate_command( $job->{command} );
-        unless ( $validation->{valid} ) {
-            push @errors, "$label: $validation->{error}";
+        # What cron would run must be exactly what the recorded steps render
+        # to, and every step must pass what adding it would
+        if ( $job->{chain_error} ) {
+            push @errors, "$label: $job->{chain_error}";
             next;
         }
 
-        my $error = $script_model->job_policy_error( $validation, $job->{command}, $job->{schedule}, $job->{id}, $entries );
-        push @errors, "$label: $error" if $error;
+        my $check = $script_model->validate_steps( $job->{steps}, { schedule => $job->{schedule}, job_id => $job->{id}, entries => $entries } );
+        push @errors, "$label: $check->{error}" unless $check->{valid};
     }
 
     return unless @errors;

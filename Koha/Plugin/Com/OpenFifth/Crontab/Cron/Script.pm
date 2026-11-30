@@ -27,6 +27,7 @@ use Try::Tiny;
 use C4::Context;
 use YAML::XS qw(Load);
 use Text::ParseWords qw(shellwords);
+use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Job;
 
 # Matches a real call to Koha core's Koha::Script->describe_options( -- the
 # only form scripts converted under bug 43546 use -- on a line that isn't a
@@ -1227,10 +1228,13 @@ Returns an error message, or undef if the job passes.
 =cut
 
 sub job_policy_error {
-    my ( $self, $validation, $command, $schedule, $job_id, $entries ) = @_;
+    my ( $self, $validation, $command, $schedule, $job_id, $entries, $skip_positional ) = @_;
 
-    my $check = $self->check_positional_args( $validation->{script}, $command );
-    return $check->{error} unless $check->{valid};
+    my $check;
+    unless ($skip_positional) {
+        $check = $self->check_positional_args( $validation->{script}, $command );
+        return $check->{error} unless $check->{valid};
+    }
 
     my $policy = $validation->{policy} or return;
 
@@ -1250,6 +1254,75 @@ sub job_policy_error {
     }
 
     return;
+}
+
+=head2 validate_steps
+
+The one gate for what a job will run: a list of steps (one command, or a
+chain of them run in order, each only if the previous succeeded). Every step
+is held to everything a single command is -- C<validate_command> (one safe
+command line for an approved script), the script's declared minimum
+arguments, and the policy's C<non_repeatable>, C<allowed_hours> and
+C<required_options> -- and a C<non_repeatable> script may appear only once in
+the chain. Adding, updating, migrating and enabling a job and restoring a
+backup all call this, so no path can run a step the others would refuse.
+
+    my $check = $script->validate_steps( \@steps, {
+        schedule => $schedule,   # the job's schedule (for allowed_hours)
+        job_id   => $job_id,     # the job itself, not counted as a duplicate
+        entries  => $entries,    # all crontab entries, for non_repeatable
+        soft     => 1,           # see below
+    } );
+
+With C<soft>, a job that can no longer be resolved to approved scripts (the
+policy tightened since it was saved) and a step missing its declared
+positional arguments do not block an edit that is not about its commands;
+steps that do resolve are still held to the policy.
+
+Returns C<< { valid => 1, validations => [...] } >> (one C<validate_command>
+result per step) or C<< { valid => 0, error => '...' } >>. With more than one
+step, errors are prefixed with C<Step N: >.
+
+=cut
+
+sub validate_steps {
+    my ( $self, $steps, $opts ) = @_;
+    $opts ||= {};
+
+    return { valid => 0, error => 'Command is required' } unless ref $steps eq 'ARRAY' && @$steps;
+
+    my $multiple  = @$steps > 1;
+    my $available = $opts->{available_scripts} || $self->get_available_scripts();
+    my $max       = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Job->max_steps;
+    return { valid => 0, error => "A job can have at most $max steps (got " . scalar(@$steps) . ")" } if @$steps > $max;
+
+    my ( @validations, %used_non_repeatable );
+    my $n = 0;
+    for my $step (@$steps) {
+        $n++;
+        my $prefix = $multiple ? "Step $n: " : '';
+
+        return { valid => 0, error => $prefix . 'Command is required' } if !defined $step || ref $step;
+
+        my $validation = $self->validate_command( $step, $available );
+        unless ( $validation->{valid} ) {
+            return { valid => 1, validations => [] } if $opts->{soft};
+            return { valid => 0, error => $prefix . $validation->{error} };
+        }
+
+        if ( ( $validation->{policy} || {} )->{non_repeatable} ) {
+            my $path = $validation->{script}{path};
+            return { valid => 0, error => $prefix . "Script '$validation->{script}{name}' is marked non-repeatable and is already used earlier in this job" }
+                if $used_non_repeatable{$path}++;
+        }
+
+        my $error = $self->job_policy_error( $validation, $step, $opts->{schedule}, $opts->{job_id}, $opts->{entries} || [], $opts->{soft} );
+        return { valid => 0, error => $prefix . $error } if $error;
+
+        push @validations, $validation;
+    }
+
+    return { valid => 1, validations => \@validations };
 }
 
 =head2 _policy_with_script_declared_required

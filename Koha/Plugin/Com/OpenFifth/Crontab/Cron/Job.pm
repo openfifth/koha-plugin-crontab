@@ -58,6 +58,9 @@ Constructor
 
 =cut
 
+our $MAX_STEPS        = 10;
+our $MAX_CHAIN_LENGTH = 8192;
+
 sub new {
     my ( $class, $args ) = @_;
 
@@ -90,23 +93,111 @@ sub escape_percent   { my ( $self, $text ) = @_; $text =~ s/%/\\%/g;  return $te
 sub unescape_percent { my ( $self, $text ) = @_; $text =~ s/\\%/%/g; return $text }
 sub event_command    { my ( $self, $event ) = @_; return $self->unescape_percent( $event->command ) }
 
-=head2 normalize_command
+=head2 Chained steps
 
-A command as a client sent it: trimmed, with a cron-style C<\%> taken as a
-plain C<%>. Clients (and the old parameter builder) wrote the cron escape
-themselves; to the shell C<\%> is the same plain C<%>, so it is accepted
-rather than refused, and the line written is the same as before.
+A job may run several commands in order, each only if the previous one
+succeeded. The chain is not parsed out of a shell line: it is an explicit,
+ordered list of B<steps> recorded in the job block as C<# @step-1:>,
+C<# @step-2:> ... comments, and the plugin itself renders the C<&&> joins
+into the crontab line (C<render_chain>). A command string containing C<&&>
+is still refused by C<Cron::Script::parse_command>. What cron runs is trusted
+only while it is exactly what the recorded steps render to
+(C<steps_from_metadata> and the C<chain_error> of a job), so editing the line
+by hand cannot smuggle a command past the per-step checks.
 
-    my $command = $job->normalize_command($text);
+A job with one step is stored as a plain command, with no step comments.
+
+=head3 request_steps
+
+The steps a request asks for. C<command> and C<steps> are alternatives; each
+step is trimmed and must be a single line of text.
+
+    my ( $steps, $error ) = $job->request_steps($body);
+
+Returns C<(undef, undef)> if the request names neither (the caller decides
+whether that is acceptable), C<(undef, $error)> if it is malformed, otherwise
+an arrayref of steps.
 
 =cut
 
-sub normalize_command {
-    my ( $self, $command ) = @_;
-    return $command unless defined $command && !ref $command;
-    $command =~ s/^\s+|\s+$//g;
-    $command =~ s/\\%/%/g;
-    return $command;
+sub max_steps { return $MAX_STEPS }
+
+sub request_steps {
+    my ( $self, $body ) = @_;
+
+    my $has_command = defined $body->{command};
+    my $has_steps   = defined $body->{steps};
+
+    return ( undef, undef ) unless $has_command || $has_steps;
+    return ( undef, "Provide either 'command' or 'steps', not both" ) if $has_command && $has_steps;
+
+    my @steps;
+    if ($has_steps) {
+        return ( undef, "Field 'steps' must be a list of commands" ) unless ref $body->{steps} eq 'ARRAY';
+        @steps = @{ $body->{steps} };
+    } else {
+        @steps = ( $body->{command} );
+    }
+
+    my $n = 0;
+    for my $step (@steps) {
+        $n++;
+        return ( undef, "Step $n must be a command (text)" ) if !defined $step || ref $step;
+        $step =~ s/^\s+|\s+$//g;
+
+        # The plugin escapes % for cron itself. Clients written before it did
+        # (including the old parameter builder) sent "\%"; to the shell that
+        # is the same plain "%", so take it as one rather than refusing.
+        $step =~ s/\\%/%/g;
+    }
+
+    my $check = $self->validate_job_fields( { steps => \@steps } );
+    return ( undef, $check->{error} ) unless $check->{valid};
+
+    return ( \@steps, undef );
+}
+
+=head3 render_chain
+
+The command line for a list of steps.
+
+    my $command = $job->render_chain( \@steps );
+
+=cut
+
+sub render_chain {
+    my ( $self, $steps ) = @_;
+    return join( ' && ', @$steps );
+}
+
+=head3 steps_from_metadata
+
+The steps recorded in a job's metadata, as C<(\@steps, $error)>. C<undef>
+steps with no error means the job records none (a plain command). The step
+numbers must be exactly 1..N, each once.
+
+=cut
+
+sub steps_from_metadata {
+    my ( $self, $metadata ) = @_;
+
+    my @keys = grep { /^step-/ } keys %$metadata;
+    return ( undef, undef ) unless @keys;
+    return ( undef, "A step is recorded more than once" ) if $metadata->{'step-duplicate'};
+
+    my %by_number;
+    for my $key (@keys) {
+        return ( undef, "Step label '$key' is not valid" ) unless $key =~ /^step-([1-9][0-9]*)$/;
+        $by_number{$1} = $metadata->{$key};
+    }
+
+    my $count = scalar keys %by_number;
+    return ( undef, "Too many recorded steps" ) if $count > $MAX_STEPS;
+    for my $n ( 1 .. $count ) {
+        return ( undef, "Step $n is missing from the recorded steps" ) unless exists $by_number{$n};
+    }
+
+    return ( [ map { $by_number{$_} } 1 .. $count ], undef );
 }
 
 =head2 parse_job_metadata
@@ -138,6 +229,10 @@ sub parse_job_metadata {
         # Parse structured metadata (@key: value format)
         if ( $data =~ /^\s*#\s*\@(\w+(?:-\w+)*):\s*(.+)\s*$/ ) {
             my ( $key, $value ) = ( $1, $2 );
+
+            # A step recorded twice is ambiguous (which one runs?): flag it
+            # rather than let whichever comes last win
+            $metadata{'step-duplicate'} = 1 if $key =~ /^step-/ && exists $metadata{$key};
             $metadata{$key} = $value;
         }
     }
@@ -179,10 +274,31 @@ sub validate_job_fields {
         my $value = $data->{$field};
         return { valid => 0, error => "Field '$field' must be a single line of text" }
             if ref $value || $value =~ /[\r\n\0]/;
+        # a chain's command is rendered from its steps: they carry their own limits
         return { valid => 0, error => "Field '$field' is too long (maximum $limits{$field} characters)" }
-            if length $value > $limits{$field};
+            if length $value > $limits{$field} && !( $field eq 'command' && ref $data->{steps} eq 'ARRAY' );
         return { valid => 0, error => "Field '$field' must not escape a percent sign (write '%', not '\\%'): the plugin escapes it for cron itself" }
             if $field eq 'command' && $value =~ /\\%/;
+    }
+
+    if ( defined $data->{steps} ) {
+        return { valid => 0, error => "Field 'steps' must be a list of commands" } unless ref $data->{steps} eq 'ARRAY';
+        my $count = scalar @{ $data->{steps} };
+        return { valid => 0, error => "A job needs at least one step" } unless $count;
+        return { valid => 0, error => "A job can have at most $MAX_STEPS steps (got $count)" } if $count > $MAX_STEPS;
+
+        my $total = 0;
+        $total += length( $_ // '' ) for grep { !ref } @{ $data->{steps} };
+        return { valid => 0, error => "The steps are too long together (maximum $MAX_CHAIN_LENGTH characters)" } if $total > $MAX_CHAIN_LENGTH;
+
+        my $n = 0;
+        for my $step ( @{ $data->{steps} } ) {
+            $n++;
+            return { valid => 0, error => "Step $n must be a command (text)" } if !defined $step || ref $step || $step !~ /\S/;
+            my $check = $self->validate_job_fields( { command => $step } );
+            return { valid => 0, error => "Step $n: $check->{error}" } unless $check->{valid};
+            return { valid => 0, error => "Step $n must not start or end with whitespace" } if $step =~ /^\s|\s$/;
+        }
     }
 
     if ( defined $data->{environment} ) {
@@ -278,6 +394,12 @@ sub create_job_block {
 
     my $now = strftime( "%Y-%m-%d %H:%M:%S", localtime );
 
+    # A chain is written as its steps plus the line rendered from them; a
+    # single step is just the command.
+    my $steps        = $job_data->{steps};
+    my $command      = $steps ? $self->render_chain($steps) : $job_data->{command};
+    my $record_steps = $steps && @$steps > 1;
+
     my $block = Config::Crontab::Block->new();
     my @lines;
 
@@ -307,6 +429,11 @@ sub create_job_block {
       Config::Crontab::Comment->new(
         -data => "# \@managed-by: koha-crontab-plugin" );
 
+    if ($record_steps) {
+        my $n = 0;
+        push @lines, Config::Crontab::Comment->new( -data => "# \@step-" . ++$n . ": $_" ) for @$steps;
+    }
+
     # Add environment variables if present
     if ( $job_data->{environment} && ref( $job_data->{environment} ) eq 'HASH' )
     {
@@ -323,7 +450,7 @@ sub create_job_block {
     # Add the cron entry with active flag based on enabled status
     my $event = Config::Crontab::Event->new(
         -datetime => $job_data->{schedule},
-        -command  => $self->escape_percent( $job_data->{command} )
+        -command  => $self->escape_percent($command)
     );
 
     # Set active flag (1 = enabled/uncommented, 0 = disabled/commented)
@@ -378,42 +505,62 @@ sub get_plugin_managed_jobs {
     $ct ||= $self->{crontab}->read();
     return [] unless $ct;
 
-    my @jobs;
+    return [ grep {defined} map { $self->job_from_block($_) } $ct->blocks ];
+}
 
-    for my $block ( $ct->blocks ) {
-        my $metadata = $self->parse_job_metadata($block);
-        next unless $metadata;
-        next
-          unless $metadata->{'managed-by'}
-          && $metadata->{'managed-by'} eq 'koha-crontab-plugin';
+=head2 job_from_block
 
-        # Extract the cron event from the block
-        my @events = $block->select( -type => 'event' );
-        next unless @events;
+The job a plugin-managed block describes, as a hashref (C<id>, C<name>,
+C<description>, C<schedule>, C<command>, C<steps>, C<chain_error>,
+C<environment>, C<created>, C<updated>, C<enabled>), or nothing if the block
+is not one of ours. C<command> is the line cron runs (with C<%> unescaped);
+C<steps> is the list of commands it runs in order -- just the command for a
+plain job. C<chain_error> says why a chain's recorded steps cannot be trusted
+(the line no longer matches them), and is undef otherwise.
 
-        my $event = $events[0];    # Take first event in block
+    my $job = $job_model->job_from_block($block);
 
-        # Extract environment variables
-        my %environment = %{ $self->block_environment($block) };
+=cut
 
-        my $job = {
-            id          => $metadata->{'crontab-manager-id'},
-            name        => $metadata->{name}        || '',
-            description => $metadata->{description} || '',
-            schedule    => $event->datetime,
-            command     => $self->event_command($event),
-            environment => \%environment,
-            created     => $metadata->{created} || '',
-            updated     => $metadata->{updated} || '',
-            enabled     => $event->active
-            ? 1
-            : 0,    # Check active flag (1 = uncommented, 0 = commented)
-        };
+sub job_from_block {
+    my ( $self, $block ) = @_;
 
-        push @jobs, $job;
+    my $metadata = $self->parse_job_metadata($block);
+    return unless $metadata;
+    return
+      unless $metadata->{'managed-by'}
+      && $metadata->{'managed-by'} eq 'koha-crontab-plugin';
+
+    # Extract the cron event from the block
+    my @events = $block->select( -type => 'event' );
+    return unless @events;
+
+    my $event = $events[0];    # Take first event in block
+
+    my $command = $self->event_command($event);
+    my ( $steps, $chain_error ) = $self->steps_from_metadata($metadata);
+    if ($steps) {
+        $chain_error ||=
+            "The steps recorded for this job do not match the command in the crontab (it was edited by hand); "
+          . "enter the steps again to repair it"
+          if $self->render_chain($steps) ne $command;
+    } elsif ( !$chain_error ) {
+        $steps = [$command];
     }
 
-    return \@jobs;
+    return {
+        id          => $metadata->{'crontab-manager-id'},
+        name        => $metadata->{name}        || '',
+        description => $metadata->{description} || '',
+        schedule    => $event->datetime,
+        command     => $command,
+        steps       => $steps || [$command],
+        chain_error => $chain_error,
+        environment => { %{ $self->block_environment($block) } },
+        created     => $metadata->{created} || '',
+        updated     => $metadata->{updated} || '',
+        enabled     => $event->active ? 1 : 0,
+    };
 }
 
 =head2 get_all_crontab_entries
@@ -574,6 +721,7 @@ sub update_job_block {
         description => $updates->{description} // $metadata->{description},
         schedule    => $updates->{schedule}    // '',
         command     => $updates->{command}     // '',
+        steps       => $updates->{steps},
         environment => $updates->{environment},
         created     => $metadata->{created},
         updated     => strftime( "%Y-%m-%d %H:%M:%S", localtime ),
@@ -586,9 +734,16 @@ sub update_job_block {
         $job_data->{schedule} = $events[0]->datetime if @events;
     }
 
-    unless ( $job_data->{command} ) {
+    unless ( $job_data->{command} || $job_data->{steps} ) {
+
+        # Nothing new asked for: keep what the job runs, steps included
+        my ($existing_steps) = $self->steps_from_metadata($metadata);
         my @events = $block->select( -type => 'event' );
-        $job_data->{command} = $self->event_command( $events[0] ) if @events;
+        if ($existing_steps) {
+            $job_data->{steps} = $existing_steps;
+        } elsif (@events) {
+            $job_data->{command} = $self->event_command( $events[0] );
+        }
     }
 
     # Get existing environment if not provided

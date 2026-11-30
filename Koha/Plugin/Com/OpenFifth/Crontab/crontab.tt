@@ -44,6 +44,14 @@
     border-radius: 0.125rem;
     cursor: help;
 }
+#crontab_plugin_admin .job-steps {
+    margin: 0;
+    padding-left: 1.25rem;
+}
+#crontab_plugin_admin #steps-list .list-group-item.editing {
+    border-color: #0d6efd;
+    box-shadow: 0 0 0 0.15rem rgba(13, 110, 253, 0.25);
+}
 .btn-xs {
     padding: 0.125rem 0.375rem;
     font-size: 0.75rem;
@@ -287,15 +295,39 @@
                             </small>
                 </div>
 
+                        <div class="form-group mb-3" id="steps-group" style="display: none;">
+                            <label class="form-label">Steps</label>
+                            <div class="form-text mb-2">
+                                The steps run in this order. Each one runs only if the one before it succeeded, so
+                                a step that overruns its time slot never overlaps the next.
+                            </div>
+                            <ol class="list-group list-group-numbered" id="steps-list"></ol>
+                        </div>
+
                         <div class="form-group mb-3">
-                            <label for="job-command" class="form-label">Command *</label>
+                            <label for="job-command" class="form-label" id="job-command-label">Command *</label>
                             <div class="input-group">
-                                <input type="text" class="form-control" id="job-command" required placeholder="Select a script from browser" readonly>
+                                <input type="text" class="form-control" id="job-command" placeholder="Select a script from browser" readonly>
                                 <button class="btn btn-outline-secondary" type="button" id="browse-scripts">
                                     <i class="fa fa-search"></i> Browse Scripts
                                 </button>
                             </div>
                             <small class="form-text text-muted">Select a script from the browser and use the parameter builder to construct the command</small>
+                            <div class="mt-2">
+                                <button type="button" class="btn btn-sm btn-outline-primary" id="add-step">
+                                    <i class="fa fa-plus"></i> Add as a step
+                                </button>
+                                <button type="button" class="btn btn-sm btn-primary" id="save-step" style="display: none;">
+                                    <i class="fa fa-check"></i> Save changes to this step
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" id="cancel-step-edit" style="display: none;">
+                                    <i class="fa fa-times"></i> Cancel
+                                </button>
+                                <div class="form-text">
+                                    To run several commands in order, add each one as a step. Whatever is left in the
+                                    command box when you save the job becomes its last step.
+                                </div>
+                            </div>
                         </div>
 
                         <!-- Script Parameter Builder (collapsible) -->
@@ -566,6 +598,41 @@
                     clearScriptParameters();
                 });
 
+                // Steps
+                $('#add-step').on('click', function() {
+                    commitPendingStep();
+                });
+                $('#save-step').on('click', function() {
+                    if (!commitPendingStep()) {
+                        showMessage('A step needs a command', 'warning');
+                    }
+                });
+                $('#cancel-step-edit').on('click', function() {
+                    resetStepEditor();
+                    renderSteps();
+                });
+                $('#steps-list').on('click', '.step-remove', function() {
+                    let index = parseInt($(this).attr('data-index'));
+                    jobSteps.splice(index, 1);
+                    resetStepEditor();
+                    renderSteps();
+                });
+                $('#steps-list').on('click', '.step-up, .step-down', function() {
+                    let index = parseInt($(this).attr('data-index'));
+                    let to = $(this).hasClass('step-up') ? index - 1 : index + 1;
+                    if (to < 0 || to >= jobSteps.length) return;
+                    let moved = jobSteps.splice(index, 1)[0];
+                    jobSteps.splice(to, 0, moved);
+                    resetStepEditor();
+                    renderSteps();
+                });
+                $('#steps-list').on('click', '.step-edit', function() {
+                    editStep(parseInt($(this).attr('data-index')));
+                });
+                $('#steps-list').on('click', '.view-doc-btn', function() {
+                    viewScriptDocumentation($(this).attr('data-command'));
+                });
+
                 // Form submissions
                 $('#jobForm').on('submit', function(e) {
                     e.preventDefault();
@@ -716,7 +783,7 @@
 
                     if (job.policy_violations && job.policy_violations.length > 0) {
                         let violationLabels = job.policy_violations.map(function(v) {
-                            return v === 'non_repeatable' ? 'duplicate script' : 'outside allowed hours';
+                            return { non_repeatable: 'duplicate script', allowed_hours: 'outside allowed hours', steps_mismatch: 'its steps no longer match the crontab line (edited by hand)' }[v] || v;
                         }).join(', ');
                         statusBadge += ' <span class="badge bg-warning text-dark" title="Violates script policy: ' + violationLabels + '"><i class="fa fa-exclamation-triangle"></i></span>';
                     }
@@ -745,7 +812,16 @@
                     }
 
                     // Build command cell with documentation button if it's a Perl script
-                    let commandHtml = '<div>' + commandCellHtml(job.command) + '</div>';
+                    let steps = job.steps && job.steps.length ? job.steps : [job.command];
+                    let commandHtml;
+                    if (steps.length > 1) {
+                        commandHtml = '<div class="small text-muted mb-1"><i class="fa fa-link"></i> ' + steps.length +
+                            ' steps, in order; each runs only if the one before succeeded</div><ol class="job-steps">';
+                        steps.forEach(function(step) { commandHtml += '<li>' + stepCommandHtml(step) + '</li>'; });
+                        commandHtml += '</ol>';
+                    } else {
+                        commandHtml = '<div>' + stepCommandHtml(steps[0]) + '</div>';
+                    }
 
                     let actions = `
                         <button class="btn btn-xs btn-primary edit-job" data-job-id="${job.id}">
@@ -800,11 +876,20 @@
                         $('#job-name').val(job.name);
                         $('#job-description').val(job.description);
                         $('#job-schedule').val(job.schedule);
-                        $('#job-command').val(job.command);
                         $('#job-enabled').val(job.enabled ? '1' : '0');
 
-                        // Try to parse command to extract base script
-                        tryMatchCommandToScript(job.command);
+                        // A chain is listed as its steps; a single command goes straight
+                        // into the command box and parameter builder, as it always has
+                        let steps = job.steps && job.steps.length ? job.steps : [job.command];
+                        resetStepEditor();
+                        if (steps.length > 1) {
+                            jobSteps = steps.slice();
+                        } else {
+                            jobSteps = [];
+                            $('#job-command').val(steps[0]);
+                            tryMatchCommandToScript(steps[0]);
+                        }
+                        renderSteps();
 
                         // List any environment variables the job already has (removable,
                         // but none can be added or changed)
@@ -854,6 +939,9 @@
 
             function clearJobForm() {
                 $('#jobForm')[0].reset();
+                jobSteps = [];
+                renderSteps();
+                resetStepEditor();
                 $('#environment-container').empty();
                 $('#environment-group').hide();
                 $('#base-script-path').val('');
@@ -862,6 +950,91 @@
                 $('#script-policy-hint').hide();
                 $('#script-options').empty();
                 currentScriptData = null;
+            }
+
+            // --- Steps (a chain of commands run in order) ---------------------------------
+
+            let jobSteps = [];
+            let editingStepIndex = null;
+
+            // A command, escaped for HTML, with each $(date +FORMAT) marked up so it
+            // is clear it is replaced by the date when the job runs
+            function stepCommandHtml(command) {
+                let html = escapeHtml(command).replace(/\$\(date \+([A-Za-z0-9_.:\/%-]*)\)/g, function(token, format) {
+                    return '<span class="crontab-date" title="Replaced with today\'s date each time the job runs (format ' + format + ')">' + token + '</span>';
+                });
+                let scriptInfo = extractScriptInfo(command);
+                let out = '<code>' + html + '</code>';
+                if (scriptInfo.isPerlScript) {
+                    let escapedCommand = command.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+                    out += ' <button class="btn btn-xs btn-info view-doc-btn ms-1" data-command="' + escapedCommand + '" title="View documentation"><i class="fa fa-book"></i></button>';
+                }
+                return out;
+            }
+
+            function renderSteps() {
+                let $list = $('#steps-list').empty();
+                jobSteps.forEach(function(step, i) {
+                    let $item = $('<li class="list-group-item d-flex align-items-start gap-2"></li>').toggleClass('editing', i === editingStepIndex);
+                    $item.append($('<div class="flex-grow-1 text-break"></div>').html(stepCommandHtml(step)));
+                    let $buttons = $('<div class="btn-group btn-group-sm flex-shrink-0" role="group"></div>');
+                    $buttons.append($('<button type="button" class="btn btn-outline-secondary step-up" title="Move up"></button>').prop('disabled', i === 0).attr('data-index', i).html('<i class="fa fa-arrow-up"></i>'));
+                    $buttons.append($('<button type="button" class="btn btn-outline-secondary step-down" title="Move down"></button>').prop('disabled', i === jobSteps.length - 1).attr('data-index', i).html('<i class="fa fa-arrow-down"></i>'));
+                    $buttons.append($('<button type="button" class="btn btn-outline-primary step-edit" title="Edit this step"></button>').attr('data-index', i).html('<i class="fa fa-edit"></i>'));
+                    $buttons.append($('<button type="button" class="btn btn-outline-danger step-remove" title="Remove this step"></button>').attr('data-index', i).html('<i class="fa fa-trash"></i>'));
+                    $item.append($buttons);
+                    $list.append($item);
+                });
+                $('#steps-group').toggle(jobSteps.length > 0);
+                $('#job-command-label').text(jobSteps.length > 0 ? 'Next step' : 'Command *');
+                $('#add-step').toggle(editingStepIndex === null);
+                $('#save-step, #cancel-step-edit').toggle(editingStepIndex !== null);
+            }
+
+            // Empty the command box and parameter builder, and leave step-editing mode
+            function resetStepEditor() {
+                editingStepIndex = null;
+                $('#job-command').val('');
+                $('#base-script-path').val('');
+                $('#script-params-container').hide();
+                $('#script-description').hide();
+                $('#script-policy-hint').hide();
+                $('#script-options').empty();
+                currentScriptData = null;
+            }
+
+            // The command in the box (builder fields synced first), or null if there
+            // is none or the builder refused it
+            function pendingCommand() {
+                if ($('#base-script-path').val() && !buildCommandFromParams(true)) {
+                    return null;
+                }
+                let command = $('#job-command').val().trim();
+                return command.length ? command : null;
+            }
+
+            // Put the box's command into the list: replace the step being edited, or append
+            function commitPendingStep() {
+                let command = pendingCommand();
+                if (command === null) {
+                    return false;
+                }
+                if (editingStepIndex !== null) {
+                    jobSteps[editingStepIndex] = command;
+                } else {
+                    jobSteps.push(command);
+                }
+                resetStepEditor();
+                renderSteps();
+                return true;
+            }
+
+            function editStep(index) {
+                resetStepEditor();
+                editingStepIndex = index;
+                $('#job-command').val(jobSteps[index]);
+                tryMatchCommandToScript(jobSteps[index]);
+                renderSteps();
             }
 
             function clearScriptParameters() {
@@ -920,13 +1093,31 @@
                     return;
                 }
 
+                // Whatever is in the command box is the last step (or the one being edited)
+                if ($('#job-command').val().trim().length || editingStepIndex !== null) {
+                    if (!commitPendingStep()) {
+                        showMessage('The step being edited is empty: add a command, or cancel the edit', 'warning');
+                        return;
+                    }
+                }
+                if (jobSteps.length === 0) {
+                    showMessage('Add a command to run', 'warning');
+                    return;
+                }
+
                 let jobData = {
                     name: $('#job-name').val(),
                     description: $('#job-description').val(),
                     schedule: $('#job-schedule').val(),
-                    command: $('#job-command').val(),
                     enabled: $('#job-enabled').val() === '1'
                 };
+
+                // One command is sent as 'command' (the original shape); more than one as 'steps'
+                if (jobSteps.length === 1) {
+                    jobData.command = jobSteps[0];
+                } else {
+                    jobData.steps = jobSteps.slice();
+                }
 
                 // Collect environment variables
                 let environment = {};
@@ -1051,7 +1242,7 @@
                         }
 
                         // Build command cell with documentation button if it's a Perl script
-                        let commandHtml = '<div>' + commandCellHtml(entry.command) + '</div>';
+                        let commandHtml = '<div>' + stepCommandHtml(entry.command) + '</div>';
 
                         let escapedScheduleAttr = entry.schedule.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
                         let escapedCommandAttr = entry.command.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -1398,25 +1589,6 @@
             // Script Picker Functions
             let currentScriptData = null;
 
-            // $(date +FORMAT): the one substitution the server accepts in a command
-            const DATE_TOKEN = "\\$\\(date \\+[A-Za-z0-9_.:\\/%-]*\\)";
-
-            // A command for display: HTML-escaped, each $(date +FORMAT) marked so it is
-            // clear it is replaced by the date when the job runs, and a documentation
-            // button for Perl scripts
-            function commandCellHtml(command) {
-                let html = escapeHtml(command).replace(new RegExp(DATE_TOKEN, 'g'), function(token) {
-                    let format = token.match(/\+([^)]*)\)$/)[1];
-                    return '<span class="crontab-date" title="Replaced with today\'s date each time the job runs (format ' + format + ')">' + token + '</span>';
-                });
-                let out = '<code>' + html + '</code>';
-                if (extractScriptInfo(command).isPerlScript) {
-                    let escapedCommand = command.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-                    out += ' <button class="btn btn-xs btn-info view-doc-btn ms-1" data-command="' + escapedCommand + '" title="View documentation"><i class="fa fa-book"></i></button>';
-                }
-                return out;
-            }
-
             // Helper function to extract script information from command
             function extractScriptInfo(command) {
                 if (!command) return { scriptPath: '', scriptName: '', isPerlScript: false };
@@ -1439,8 +1611,9 @@
             }
 
             // Shell-quote a parameter value for safe inclusion in a crontab command.
-            // Values containing shell word-splitting or metacharacters are wrapped in
-            // single quotes.
+            // Cron expands bare % to newline before the shell sees the line, so those
+            // are always backslash-escaped. Values containing shell word-splitting or
+            // metacharacters are wrapped in single quotes.
             function shellQuoteValue(value) {
                 if (value === null || value === undefined) return value;
                 let s = String(value);

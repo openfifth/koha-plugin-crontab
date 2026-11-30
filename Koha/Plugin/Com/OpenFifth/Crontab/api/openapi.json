@@ -40,6 +40,13 @@
                                             "type": "string",
                                             "description": "Command to execute"
                                         },
+                                        "steps": {
+                                            "type": "array",
+                                            "description": "The commands the job runs, in order. A job with one command has one step. For a chain, `command` is the rendered line (steps joined with ` && `).",
+                                            "items": {
+                                                "type": "string"
+                                            }
+                                        },
                                         "enabled": {
                                             "type": "boolean",
                                             "description": "Whether the job is enabled"
@@ -52,7 +59,7 @@
                                         },
                                         "policy_violations": {
                                             "type": "array",
-                                            "description": "Script policy constraints this job currently violates (non_repeatable, allowed_hours); empty when compliant",
+                                            "description": "Script policy constraints this job currently violates (non_repeatable, allowed_hours, steps_mismatch when its recorded steps no longer match the crontab line); empty when compliant",
                                             "items": {
                                                 "type": "string"
                                             }
@@ -96,8 +103,7 @@
                         "type": "object",
                         "required": [
                             "name",
-                            "schedule",
-                            "command"
+                            "schedule"
                         ],
                         "properties": {
                             "name": {
@@ -114,7 +120,14 @@
                             },
                             "command": {
                                 "type": "string",
-                                "description": "Command to execute. Must use a script from the approved scripts list (discoverable via /scripts endpoint). Script path should use $KOHA_CRON_PATH prefix."
+                                "description": "Command to execute. Must use a script from the approved scripts list (discoverable via /scripts endpoint). Script path should use $KOHA_CRON_PATH prefix. For a chain of commands use `steps` instead."
+                            },
+                            "steps": {
+                                "type": "array",
+                                "description": "Alternative to `command`: a chain of commands run in order, each only if the previous one succeeded (the plugin writes the `&&` itself; a `command` containing `&&` is refused). Every step must be an approved script and is checked against the script policy on its own. At most 10 steps. Provide `command` or `steps`, not both. `$(date +FORMAT)` is allowed in a step's arguments (numeric conversions only).",
+                                "items": {
+                                    "type": "string"
+                                }
                             },
                             "enabled": {
                                 "type": "boolean",
@@ -157,6 +170,13 @@
                             "command": {
                                 "type": "string",
                                 "description": "Command to execute"
+                            },
+                            "steps": {
+                                "type": "array",
+                                "description": "The commands the job runs, in order. A job with one command has one step. For a chain, `command` is the rendered line (steps joined with ` && `).",
+                                "items": {
+                                    "type": "string"
+                                }
                             },
                             "enabled": {
                                 "type": "boolean",
@@ -232,6 +252,13 @@
                                 "type": "string",
                                 "description": "Command to execute"
                             },
+                            "steps": {
+                                "type": "array",
+                                "description": "The commands the job runs, in order. A job with one command has one step. For a chain, `command` is the rendered line (steps joined with ` && `).",
+                                "items": {
+                                    "type": "string"
+                                }
+                            },
                             "enabled": {
                                 "type": "boolean",
                                 "description": "Whether the job is enabled"
@@ -304,6 +331,13 @@
                                 "type": "string",
                                 "description": "Command to execute. Must use a script from the approved scripts list (discoverable via /scripts endpoint). Script path should use $KOHA_CRON_PATH prefix."
                             },
+                            "steps": {
+                                "type": "array",
+                                "description": "Alternative to `command`: a chain of commands run in order, each only if the previous one succeeded (the plugin writes the `&&` itself; a `command` containing `&&` is refused). Every step must be an approved script and is checked against the script policy on its own. At most 10 steps. Provide `command` or `steps`, not both. `$(date +FORMAT)` is allowed in a step's arguments (numeric conversions only).",
+                                "items": {
+                                    "type": "string"
+                                }
+                            },
                             "enabled": {
                                 "type": "boolean",
                                 "description": "Whether the job is enabled"
@@ -344,6 +378,13 @@
                             "command": {
                                 "type": "string",
                                 "description": "Command to execute"
+                            },
+                            "steps": {
+                                "type": "array",
+                                "description": "The commands the job runs, in order. A job with one command has one step. For a chain, `command` is the rendered line (steps joined with ` && `).",
+                                "items": {
+                                    "type": "string"
+                                }
                             },
                             "enabled": {
                                 "type": "boolean",
@@ -577,6 +618,13 @@
                             "command": {
                                 "type": "string",
                                 "description": "Command to execute"
+                            },
+                            "steps": {
+                                "type": "array",
+                                "description": "The commands the job runs, in order. A job with one command has one step. For a chain, `command` is the rendered line (steps joined with ` && `).",
+                                "items": {
+                                    "type": "string"
+                                }
                             },
                             "enabled": {
                                 "type": "boolean",

@@ -29,7 +29,22 @@ Both allowlists can also be configured via the koha-conf.xml file (see below).
 
 **An empty script policy means no scripts can be scheduled.** Nothing is permitted until the policy lists scripts (on the Configure page, or in a server policy file; see below). On a fresh install the plugin seeds a short list of the routine scheduled jobs librarians most often want to control (`runreport.pl`, `longoverdue.pl`, `update_patrons_category.pl`, `process_message_queue.pl`, `holds/holds_reminder.pl`) from [`default-policy.yaml`](Koha/Plugin/Com/OpenFifth/Crontab/default-policy.yaml) inside the plugin. Scripts that can do a lot of damage with the wrong arguments (`cleanup_database.pl`, `gather_print_notices.pl`) are deliberately left out; add them yourself if you want them. The seed happens once, at install time: it can be freely edited from the Configure page afterwards, and upgrading never overwrites a policy you've already configured. If a server policy file is configured, nothing is seeded, because the server policy applies as written.
 
-## Today's date in commands: `$(date +FORMAT)`
+## Chained steps and today's date
+
+### Chained steps
+
+A job can run several commands in order, each **only if the previous one succeeded** (shell `&&`). That keeps the order even when an earlier step overruns its time slot, which two separate jobs scheduled an hour apart cannot promise. In the job form, build a command with the script browser and parameter builder, click **Add as a step**, and repeat; the steps can be reordered, edited and removed. Whatever is left in the command box when you save becomes the last step, so a one-command job works as it always has.
+
+Example: Friday-evening patron expiry, delete first and then move the category, each using the day it runs:
+
+1. `$KOHA_CRON_PATH/delete_patrons.pl --category_code GS --expired_before=$(date +%F) --confirm`
+2. `$KOHA_CRON_PATH/update_patrons_category.pl --from=GS --to=EXPST --where "dateexpiry < '$(date +%F)'" --confirm`
+
+The chain is stored as an ordered list of steps (`# @step-1:`, `# @step-2:` comments in the job's block) and the plugin writes the `&&` itself. Every step is checked on its own, exactly as a single command is: it must be an approved script, satisfy the script's required options and bare arguments, and respect `non_repeatable` and `allowed_hours`. A `non_repeatable` script can appear once per chain. A step that fails the check names itself ("Step 2: ...").
+
+Over the REST API a job has either `command` (one command, unchanged) or `steps` (a list of up to 10 commands); sending both is refused. Responses always include `steps`; for a chain `command` is the rendered line, shown for display only (sending it back as `command` is refused because it contains `&&`).
+
+### Today's date: `$(date +FORMAT)`
 
 A command's arguments may contain `$(date +FORMAT)`, replaced with the date or time each time the job runs. It is the only command substitution allowed, and it is a fixed pattern, not general substitution:
 
@@ -41,11 +56,11 @@ In a crontab line a bare `%` means newline, so the plugin writes every `%` as `\
 
 ### What this does and does not allow
 
-Allowed: `$(date +FORMAT)` as above, in addition to quoting, `$NAME`/`${NAME}` and redirections.
+Allowed: several approved scripts joined with `&&` by the plugin; `$(date +FORMAT)` as above; quoting, `$NAME`/`${NAME}` and redirections as before.
 
-Still refused: `;`, `|`, `||`, `&`, `&&`, backticks, any other `$(...)`, subshells, here-documents, newlines, job-level environment variables, a word starting with `#` (a shell comment would silently drop the rest of the line), and a script that is not on the policy.
+Still refused, in any step: `;`, `|`, `||`, a bare `&`, a typed `&&`, backticks, any other `$(...)`, subshells, here-documents, newlines, job-level environment variables, a word starting with `#` (a shell comment would silently drop the rest of the line), and a script that is not on the policy. A job's line is trusted only while it is exactly what its recorded steps render to; a hand-edited chain is flagged, cannot be enabled, and is not restored from a backup.
 
-Not changed: allowing a script allows whatever it can do with any arguments (see below).
+Not changed: allowing a script allows whatever it can do with any arguments (see below), and a step's redirections (`> file`) can overwrite any file the Koha user can write.
 
 ## Policy files
 

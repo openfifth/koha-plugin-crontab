@@ -68,21 +68,24 @@ sub list {
         my @jobs_data = map {
             my $job = $_;
 
-            my @violations;
-            my $lookup = $script_model->validate_command( $job->{command} );
-            if ( $lookup->{valid} && $lookup->{policy} ) {
+            my %violations;
+            $violations{steps_mismatch} = 1 if $job->{chain_error};
+            for my $step ( $job->{chain_error} ? () : @{ $job->{steps} } ) {
+                my $lookup = $script_model->validate_command($step);
+                next unless $lookup->{valid} && $lookup->{policy};
                 my $policy = $lookup->{policy};
 
                 if ( $policy->{non_repeatable} ) {
                     my $check = $script_model->check_non_repeatable( $lookup->{script}, $all_entries, $job->{id} );
-                    push @violations, 'non_repeatable' unless $check->{valid};
+                    $violations{non_repeatable} = 1 unless $check->{valid};
                 }
 
                 if ( $policy->{allowed_hours} ) {
                     my $check = $script_model->check_allowed_hours( $policy->{allowed_hours}, $job->{schedule} );
-                    push @violations, 'allowed_hours' unless $check->{valid};
+                    $violations{allowed_hours} = 1 unless $check->{valid};
                 }
             }
+            my @violations = sort keys %violations;
 
             {
                 id                => $job->{id},
@@ -90,6 +93,7 @@ sub list {
                 description       => $job->{description},
                 schedule          => $job->{schedule},
                 command           => $job->{command},
+                steps             => $job->{steps},
                 enabled           => $job->{enabled} ? Mojo::JSON->true : Mojo::JSON->false,
                 environment       => $job->{environment},
                 created_at        => $job->{created},
@@ -151,6 +155,7 @@ sub get {
                 description => $job->{description},
                 schedule    => $job->{schedule},
                 command     => $job->{command},
+                steps       => $job->{steps},
                 enabled     => $job->{enabled}
                 ? Mojo::JSON->true
                 : Mojo::JSON->false,
@@ -184,14 +189,20 @@ sub add {
 
     my $body = $c->req->json;
 
-    # Validate required fields
-    for my $field (qw/name schedule command/) {
+    # Validate required fields (the commands are 'command', or 'steps' for a chain)
+    for my $field (qw/name schedule/) {
         unless ( $body->{$field} ) {
             return $c->render(
                 status  => 400,
                 openapi => { error => "Missing required field: $field" }
             );
         }
+    }
+    unless ( $body->{command} || ( ref $body->{steps} eq 'ARRAY' && @{ $body->{steps} } ) ) {
+        return $c->render(
+            status  => 400,
+            openapi => { error => "Missing required field: command" }
+        );
     }
 
     try {
@@ -210,44 +221,16 @@ sub add {
             return $c->render( status => 400, openapi => { error => $err } );
         }
 
-        # Validate command uses approved script
-        my $validation = $script_model->validate_command( $body->{command} );
+        my ( $steps, $steps_error ) = $job_model->request_steps($body);
+        return $c->render( status => 400, openapi => { error => $steps_error } ) if $steps_error;
+
+        # Every step must be an approved script and satisfy its policy
+        my $validation = $script_model->validate_steps(
+            $steps,
+            { schedule => $body->{schedule}, entries => $job_model->get_all_crontab_entries() }
+        );
         unless ( $validation->{valid} ) {
-            return $c->render(
-                status  => 400,
-                openapi => { error => $validation->{error} }
-            );
-        }
-
-        if ( my $err = _script_args_error( $script_model, $validation, $body->{command} ) ) {
-            return $c->render( status => 400, openapi => { error => $err } );
-        }
-
-        if ( my $policy = $validation->{policy} ) {
-            my $all_entries = $job_model->get_all_crontab_entries();
-
-            if ( $policy->{non_repeatable} ) {
-                my $check = $script_model->check_non_repeatable( $validation->{script}, $all_entries, undef );
-                unless ( $check->{valid} ) {
-                    return $c->render( status => 400, openapi => { error => $check->{error} } );
-                }
-            }
-
-            if ( $policy->{allowed_hours} ) {
-                my $check = $script_model->check_allowed_hours( $policy->{allowed_hours}, $body->{schedule} );
-                unless ( $check->{valid} ) {
-                    return $c->render( status => 400, openapi => { error => $check->{error} } );
-                }
-            }
-
-            if ( $policy->{required_options} && @{ $policy->{required_options} } ) {
-                my $check = $script_model->check_required_options(
-                    $policy->{required_options}, $body->{command}, $validation->{script}{path}
-                );
-                unless ( $check->{valid} ) {
-                    return $c->render( status => 400, openapi => { error => $check->{error} } );
-                }
-            }
+            return $c->render( status => 400, openapi => { error => $validation->{error} } );
         }
 
         my $job_id = $job_model->generate_job_id();
@@ -263,7 +246,7 @@ sub add {
                         name        => $body->{name},
                         description => $body->{description} || '',
                         schedule    => $body->{schedule},
-                        command     => $body->{command},
+                        steps       => $steps,
                         enabled     => $body->{enabled},
                         environment => $body->{environment},
                         created     => $now,
@@ -291,7 +274,8 @@ sub add {
                 name        => $body->{name},
                 description => $body->{description} || '',
                 schedule    => $body->{schedule},
-                command     => $body->{command},
+                command     => $job_model->render_chain($steps),
+                steps       => $steps,
                 enabled     => $body->{enabled}
                 ? Mojo::JSON->true
                 : Mojo::JSON->false,
@@ -352,50 +336,23 @@ sub migrate {
             return $c->render( status => 400, openapi => { error => $err } );
         }
 
-        # Validate command uses approved script, exactly as 'add' does
-        my $validation = $script_model->validate_command( $body->{command} );
+        # A system entry is one command: validate it exactly as 'add' does
+        my ( $steps, $steps_error ) = $job_model->request_steps( { command => $body->{command} } );
+        return $c->render( status => 400, openapi => { error => $steps_error } ) if $steps_error;
+
+        # Exclude the entry being migrated from its own duplicate/hours scan
+        my @other_entries =
+          grep { !$job_model->entry_matches( $_, $body->{schedule}, $body->{command}, $comments ) }
+          @{ $job_model->get_all_crontab_entries() };
+
+        my $validation = $script_model->validate_steps(
+            $steps,
+            { schedule => $body->{schedule}, entries => \@other_entries }
+        );
         unless ( $validation->{valid} ) {
-            return $c->render(
-                status  => 400,
-                openapi => { error => $validation->{error} }
-            );
+            return $c->render( status => 400, openapi => { error => $validation->{error} } );
         }
-
-        if ( my $err = _script_args_error( $script_model, $validation, $body->{command} ) ) {
-            return $c->render( status => 400, openapi => { error => $err } );
-        }
-
-        if ( my $policy = $validation->{policy} ) {
-            my $all_entries = $job_model->get_all_crontab_entries();
-
-            # Exclude the entry being migrated from its own duplicate/hours scan
-            my @other_entries =
-              grep { !$job_model->entry_matches( $_, $body->{schedule}, $body->{command}, $comments ) }
-              @$all_entries;
-
-            if ( $policy->{non_repeatable} ) {
-                my $check = $script_model->check_non_repeatable( $validation->{script}, \@other_entries, undef );
-                unless ( $check->{valid} ) {
-                    return $c->render( status => 400, openapi => { error => $check->{error} } );
-                }
-            }
-
-            if ( $policy->{allowed_hours} ) {
-                my $check = $script_model->check_allowed_hours( $policy->{allowed_hours}, $body->{schedule} );
-                unless ( $check->{valid} ) {
-                    return $c->render( status => 400, openapi => { error => $check->{error} } );
-                }
-            }
-
-            if ( $policy->{required_options} && @{ $policy->{required_options} } ) {
-                my $check = $script_model->check_required_options(
-                    $policy->{required_options}, $body->{command}, $validation->{script}{path}
-                );
-                unless ( $check->{valid} ) {
-                    return $c->render( status => 400, openapi => { error => $check->{error} } );
-                }
-            }
-        }
+        my $script_info = $validation->{validations}[0]{script};
 
         my $job_id      = $job_model->generate_job_id();
         my $now         = strftime( "%Y-%m-%d %H:%M:%S", localtime );
@@ -424,10 +381,10 @@ sub migrate {
                 my $new_block = $job_model->create_job_block(
                     {
                         id          => $job_id,
-                        name        => $validation->{script}->{name},
+                        name        => $script_info->{name},
                         description => $description,
                         schedule    => $body->{schedule},
-                        command     => $body->{command},
+                        steps       => $steps,
                         enabled     => $was_enabled,
                         created     => $now,
                         updated     => $now,
@@ -437,7 +394,7 @@ sub migrate {
                 $ct->last($new_block);
 
                 $migrated_job = {
-                    name    => $validation->{script}->{name},
+                    name    => $script_info->{name},
                     enabled => $was_enabled,
                 };
 
@@ -466,7 +423,8 @@ sub migrate {
                 name        => $migrated_job->{name},
                 description => $description,
                 schedule    => $body->{schedule},
-                command     => $body->{command},
+                command     => $steps->[0],
+                steps       => $steps,
                 enabled     => $migrated_job->{enabled}
                 ? Mojo::JSON->true
                 : Mojo::JSON->false,
@@ -526,58 +484,32 @@ sub update {
             return $c->render( status => 400, openapi => { error => $err } );
         }
 
-        # Validate command if it's being updated
-        if ( defined $body->{command} ) {
-            my $validation = $script_model->validate_command( $body->{command} );
-            unless ( $validation->{valid} ) {
-                return $c->render(
-                    status  => 400,
-                    openapi => { error => $validation->{error} }
-                );
-            }
+        my ( $steps, $steps_error ) = $job_model->request_steps($body);
+        return $c->render( status => 400, openapi => { error => $steps_error } ) if $steps_error;
 
-            if ( my $err = _script_args_error( $script_model, $validation, $body->{command} ) ) {
-                return $c->render( status => 400, openapi => { error => $err } );
-            }
+        # A chain whose recorded steps no longer match the crontab line can't
+        # be trusted: it can only be repaired by giving its commands again.
+        if ( !$steps && $existing_job->{chain_error} ) {
+            return $c->render( status => 400, openapi => { error => $existing_job->{chain_error} } );
         }
 
-        # Resolve the command/schedule that will be in effect after this
-        # update to evaluate script policy against them — this runs even
-        # when only the schedule (not the command) is changing. This is a
-        # soft lookup: if the effective command can no longer be resolved
-        # to a known script (e.g. the allowlist has tightened since this
-        # job was created), policy is simply not enforced rather than
-        # blocking an unrelated edit.
-        my $effective_command  = $body->{command}  // $existing_job->{command};
-        my $effective_schedule = $body->{schedule} // $existing_job->{schedule};
-
-        my $policy_lookup = $script_model->validate_command($effective_command);
-        if ( $policy_lookup->{valid} && $policy_lookup->{policy} ) {
-            my $policy = $policy_lookup->{policy};
-
-            if ( $policy->{non_repeatable} ) {
-                my $all_entries = $job_model->get_all_crontab_entries();
-                my $check = $script_model->check_non_repeatable( $policy_lookup->{script}, $all_entries, $job_id );
-                unless ( $check->{valid} ) {
-                    return $c->render( status => 400, openapi => { error => $check->{error} } );
-                }
+        # The commands, and schedule, in effect after this update are held to
+        # script policy -- even when only the schedule is changing. When the
+        # commands themselves are not being changed this is a soft check: if
+        # they can no longer be resolved to approved scripts (the allowlist
+        # has tightened since the job was created) policy is simply not
+        # enforced rather than blocking an unrelated edit.
+        my $validation = $script_model->validate_steps(
+            $steps || $existing_job->{steps},
+            {
+                schedule => $body->{schedule} // $existing_job->{schedule},
+                job_id   => $job_id,
+                entries  => $job_model->get_all_crontab_entries(),
+                soft     => $steps ? 0 : 1,
             }
-
-            if ( $policy->{allowed_hours} ) {
-                my $check = $script_model->check_allowed_hours( $policy->{allowed_hours}, $effective_schedule );
-                unless ( $check->{valid} ) {
-                    return $c->render( status => 400, openapi => { error => $check->{error} } );
-                }
-            }
-
-            if ( $policy->{required_options} && @{ $policy->{required_options} } ) {
-                my $check = $script_model->check_required_options(
-                    $policy->{required_options}, $effective_command, $policy_lookup->{script}{path}
-                );
-                unless ( $check->{valid} ) {
-                    return $c->render( status => 400, openapi => { error => $check->{error} } );
-                }
-            }
+        );
+        unless ( $validation->{valid} ) {
+            return $c->render( status => 400, openapi => { error => $validation->{error} } );
         }
 
         my $updated_job;
@@ -598,28 +530,26 @@ sub update {
                   if defined $body->{description};
                 $updates{schedule} = $body->{schedule}
                   if defined $body->{schedule};
-                $updates{command} = $body->{command}
-                  if defined $body->{command};
+                $updates{steps} = $steps if $steps;
                 $updates{environment} = $body->{environment}
                   if defined $body->{environment};
 
                 $job_model->update_job_block( $block, \%updates );
 
                 # Get updated job data for response
-                my $metadata = $job_model->parse_job_metadata($block);
-                my @events   = $block->select( -type => 'event' );
-                my %env = %{ $job_model->block_environment($block) };
+                my $written = $job_model->job_from_block($block);
 
                 $updated_job = {
-                    id          => $metadata->{'crontab-manager-id'},
-                    name        => $metadata->{name}        || '',
-                    description => $metadata->{description} || '',
-                    schedule    => $events[0] ? $events[0]->datetime : '',
-                    command     => $events[0] ? $events[0]->command  : '',
-                    enabled     => $events[0] ? ( $events[0]->active ? 1 : 0 ) : 0,
-                    environment => \%env,
-                    created_at  => $metadata->{created} || '',
-                    updated_at  => $metadata->{updated} || '',
+                    id          => $written->{id},
+                    name        => $written->{name},
+                    description => $written->{description},
+                    schedule    => $written->{schedule},
+                    command     => $written->{command},
+                    steps       => $written->{steps},
+                    enabled     => $written->{enabled},
+                    environment => $written->{environment},
+                    created_at  => $written->{created},
+                    updated_at  => $written->{updated},
                 };
 
                 return 1;
@@ -648,6 +578,7 @@ sub update {
                 description => $updated_job->{description},
                 schedule    => $updated_job->{schedule},
                 command     => $updated_job->{command},
+                steps       => $updated_job->{steps},
                 enabled     => $updated_job->{enabled}
                 ? Mojo::JSON->true
                 : Mojo::JSON->false,
@@ -772,21 +703,25 @@ sub enable {
         my $script_model = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Script->new( { crontab => $crontab } );
         my ($existing_job) = grep { $_->{id} eq $job_id } @{ $job_model->get_plugin_managed_jobs() };
         if ($existing_job) {
-            my $validation = $script_model->validate_command( $existing_job->{command} );
+            # What cron would run must still be exactly what the recorded
+            # steps render to, and every step must pass what adding it would
+            if ( $existing_job->{chain_error} ) {
+                return $c->render( status => 400, openapi => { error => "Cannot enable job: $existing_job->{chain_error}" } );
+            }
+
+            my $validation = $script_model->validate_steps(
+                $existing_job->{steps},
+                {
+                    schedule => $existing_job->{schedule},
+                    job_id   => $job_id,
+                    entries  => $job_model->get_all_crontab_entries(),
+                }
+            );
             unless ( $validation->{valid} ) {
                 return $c->render(
                     status  => 400,
                     openapi => { error => "Cannot enable job: " . $validation->{error} }
                 );
-            }
-
-            my $err = $script_model->job_policy_error(
-                $validation, $existing_job->{command}, $existing_job->{schedule},
-                $job_id, $job_model->get_all_crontab_entries()
-            );
-
-            if ($err) {
-                return $c->render( status => 400, openapi => { error => "Cannot enable job: $err" } );
             }
         }
 
@@ -1070,27 +1005,10 @@ sub get_environment {
 
 =head2 Internal Methods
 
-=head3 _script_args_error
-
-Check a command's bare arguments against what its script declares it needs
-(C<args =E<gt> { min =E<gt> N }> in C<Koha::Script-E<gt>describe_options>).
-Applies whether or not an admin policy exists for the script, like named
-required options declared by the script. Returns an error string, or undef
-if the command is fine.
-
-=cut
-
-sub _script_args_error {
-    my ( $script_model, $validation, $command ) = @_;
-
-    my $check = $script_model->check_positional_args( $validation->{script}, $command );
-    return $check->{valid} ? undef : $check->{error};
-}
-
 =head3 _fields_error
 
 Validate the free-text fields of a request body (name, description,
-schedule, command, environment) with C<Cron::Job-E<gt>validate_job_fields>,
+schedule, environment) with C<Cron::Job-E<gt>validate_job_fields>,
 and refuse any attempt to add or change a job-level environment variable
 (C<Cron::Job-E<gt>check_environment_change>). C<$existing_environment> is
 the environment the job already has, if it is being updated. Returns an
@@ -1101,10 +1019,11 @@ error string, or undef if the request is acceptable.
 sub _fields_error {
     my ( $job_model, $body, $existing_environment ) = @_;
 
-    # Clients written before the plugin escaped % for cron itself sent "\%"
-    $body->{command} = $job_model->normalize_command( $body->{command} ) if defined $body->{command};
-
-    my $check = $job_model->validate_job_fields($body);
+    # The commands (command or steps) are checked by Cron::Job->request_steps,
+    # which also takes the plain form of a cron-escaped "\%"
+    my %fields = %$body;
+    delete @fields{qw(command steps)};
+    my $check = $job_model->validate_job_fields( \%fields );
     return $check->{error} unless $check->{valid};
 
     $check = $job_model->check_environment_change( $body->{environment}, $existing_environment );
