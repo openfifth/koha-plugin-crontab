@@ -580,7 +580,7 @@
                             },
                             "command": {
                                 "type": "string",
-                                "description": "Command of the entry to migrate. Must use a script from the approved scripts list."
+                                "description": "Command of the entry to migrate. Must use a script from the approved scripts list, or several such commands joined with && (each separated by whitespace), every one of them approved; the job then has them as its steps."
                             },
                             "comments": {
                                 "type": "array",
@@ -742,7 +742,7 @@
                                         },
                                         "migratable": {
                                             "type": "boolean",
-                                            "description": "For system entries: whether the command is for a script the script policy permits, so it can be migrated into plugin management"
+                                            "description": "For system entries: whether the command is for a script the script policy permits (or several joined with &&, each permitted), so it can be migrated into plugin management"
                                         },
                                         "comments": {
                                             "type": "array",

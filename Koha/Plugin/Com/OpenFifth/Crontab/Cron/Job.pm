@@ -170,6 +170,31 @@ sub render_chain {
     return join( ' && ', @$steps );
 }
 
+=head3 split_chain
+
+Split an existing command line (a system entry being migrated) into the
+pieces separated by C<&&> with whitespace on both sides. This only I<proposes>
+a split: it knows nothing about quotes, so every piece must still pass the
+strict single-command check (C<Cron::Script::chain_steps> does that), and a
+C<&&> inside quotes leaves a piece with an unterminated quote, which that check
+refuses. Returns an arrayref (one piece if there is no such C<&&>), or undef
+for an empty piece or more than the maximum number of steps.
+
+    my $pieces = $job->split_chain($command);
+
+=cut
+
+sub split_chain {
+    my ( $self, $command ) = @_;
+
+    $command =~ s/^\s+|\s+$//g;
+    my @pieces = split /\s*(?<!\S)&&(?!\S)\s*/, $command, -1;
+
+    return if grep { !length } @pieces;
+    return if @pieces > $MAX_STEPS;
+    return \@pieces;
+}
+
 =head3 steps_from_metadata
 
 The steps recorded in a job's metadata, as C<(\@steps, $error)>. C<undef>

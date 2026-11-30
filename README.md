@@ -44,6 +44,8 @@ The chain is stored as an ordered list of steps (`# @step-1:`, `# @step-2:` comm
 
 Over the REST API a job has either `command` (one command, unchanged) or `steps` (a list of up to 10 commands); sending both is refused. Responses always include `steps`; for a chain `command` is the rendered line, shown for display only (sending it back as `command` is refused because it contains `&&`).
 
+**Migrating a chained system entry.** A system crontab entry that chains commands with `&&` can be migrated into a job when **every** command in it is a script the policy permits; the commands become the steps. The line is split only at a `&&` with whitespace on both sides, and each piece must then pass the same strict single-command check as any command, so a `&&` inside quotes, `;`, `|`, `||`, a lone `&`, other substitution, or a single command the policy does not permit leaves the whole entry unmigratable (the error names the step). The plugin rewrites the line from its steps, so spacing around `&&` is normalised; the job is named after its scripts (`a.pl + b.pl`).
+
 ### Today's date: `$(date +FORMAT)` and `$(date -d '-7 days' +FORMAT)`
 
 A command's arguments may contain `$(date +FORMAT)`, replaced with the date or time each time the job runs, or `$(date -d '-7 days' +FORMAT)` for a date relative to it (for example `--expired_before=$(date -d '-7 days' +%F)` for "a week ago"). These two are the only command substitutions allowed, and they are fixed patterns, not general substitution:

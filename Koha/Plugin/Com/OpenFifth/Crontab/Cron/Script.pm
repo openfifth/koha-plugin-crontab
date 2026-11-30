@@ -1202,15 +1202,64 @@ shell syntax) is not, and a system entry like that can't be migrated.
 C<$available_scripts> is optional: the result of C<get_available_scripts>, for
 checking many commands without finding the scripts again for each.
 
-This only asks C<validate_command>, the same gate migrating applies, so what
-the UI offers and what the server accepts agree.
+A line that chains several commands with C<&&> counts when every one of them
+is permitted (see C<chain_steps>). This only asks the command-level gate, the
+same one migrating applies, so what the UI offers and what the server accepts
+agree.
 
 =cut
 
 sub permits {
     my ( $self, $command, $available_scripts ) = @_;
 
-    return $self->validate_command( $command, $available_scripts )->{valid} ? 1 : 0;
+    my ($steps) = $self->chain_steps( $command, $available_scripts );
+    return $steps ? 1 : 0;
+}
+
+=head2 chain_steps
+
+The steps of an existing command line, for migrating a system entry. A line
+that is already one safe command is one step (a C<&&> inside quotes is just an
+argument). Otherwise it is split on whitespace-delimited C<&&> (see
+C<Cron::Job::split_chain>) and B<every> piece must be a safe command for a
+script the policy permits, exactly as C<validate_command> requires of a
+single command. The split is only a proposal: a piece is accepted only if the
+strict single-command lexer consumes it whole, so a C<&&> that is really inside
+quotes, C<;>, C<|>, C<||>, a lone C<&>, substitution, a comment or any other
+syntax in any piece leaves the entry unmigratable.
+
+    my ( $steps, $error ) = $script->chain_steps( $command, $available_scripts );
+
+Returns an arrayref of steps, or C<(undef, $error)> naming the step at fault.
+
+=cut
+
+sub chain_steps {
+    my ( $self, $command, $available_scripts ) = @_;
+
+    return ( undef, 'Command is required' ) unless defined $command && length $command;
+
+    $available_scripts ||= $self->get_available_scripts();
+
+    my $whole = $self->validate_command( $command, $available_scripts );
+    ( my $single = $command ) =~ s/^\s+|\s+$//g;
+    return ( [$single], undef ) if $whole->{valid};
+
+    my $pieces = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Job->split_chain($command);
+    unless ( $pieces && @$pieces > 1 ) {
+        return ( undef, 'A chain can have at most ' . Koha::Plugin::Com::OpenFifth::Crontab::Cron::Job->max_steps . ' steps, none of them empty' )
+            if !$pieces && $command =~ /(?<!\S)&&(?!\S)/;
+        return ( undef, $whole->{error} );
+    }
+
+    my $n = 0;
+    for my $piece (@$pieces) {
+        $n++;
+        my $check = $self->validate_command( $piece, $available_scripts );
+        return ( undef, "Step $n: $check->{error}" ) unless $check->{valid};
+    }
+
+    return ( $pieces, undef );
 }
 
 =head2 job_policy_error

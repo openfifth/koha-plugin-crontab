@@ -336,8 +336,13 @@ sub migrate {
             return $c->render( status => 400, openapi => { error => $err } );
         }
 
-        # A system entry is one command: validate it exactly as 'add' does
-        my ( $steps, $steps_error ) = $job_model->request_steps( { command => $body->{command} } );
+        # A system entry is one command or a chain joined with &&: split it into
+        # steps (each must be a permitted script, no other shell syntax), then
+        # validate every step exactly as 'add' does
+        my ( $pieces, $pieces_error ) = $script_model->chain_steps( $body->{command} );
+        return $c->render( status => 400, openapi => { error => $pieces_error } ) unless $pieces;
+
+        my ( $steps, $steps_error ) = $job_model->request_steps( { steps => $pieces } );
         return $c->render( status => 400, openapi => { error => $steps_error } ) if $steps_error;
 
         # Exclude the entry being migrated from its own duplicate/hours scan
@@ -352,7 +357,9 @@ sub migrate {
         unless ( $validation->{valid} ) {
             return $c->render( status => 400, openapi => { error => $validation->{error} } );
         }
-        my $script_info = $validation->{validations}[0]{script};
+        my @script_names = map { $_->{script}{name} } @{ $validation->{validations} };
+        my $job_name     = join( ' + ', @script_names );
+        $job_name = substr( $job_name, 0, 252 ) . '...' if length $job_name > 255;
 
         my $job_id      = $job_model->generate_job_id();
         my $now         = strftime( "%Y-%m-%d %H:%M:%S", localtime );
@@ -381,7 +388,7 @@ sub migrate {
                 my $new_block = $job_model->create_job_block(
                     {
                         id          => $job_id,
-                        name        => $script_info->{name},
+                        name        => $job_name,
                         description => $description,
                         schedule    => $body->{schedule},
                         steps       => $steps,
@@ -394,7 +401,7 @@ sub migrate {
                 $ct->last($new_block);
 
                 $migrated_job = {
-                    name    => $script_info->{name},
+                    name    => $job_name,
                     enabled => $was_enabled,
                 };
 
@@ -423,7 +430,7 @@ sub migrate {
                 name        => $migrated_job->{name},
                 description => $description,
                 schedule    => $body->{schedule},
-                command     => $steps->[0],
+                command     => $job_model->render_chain($steps),
                 steps       => $steps,
                 enabled     => $migrated_job->{enabled}
                 ? Mojo::JSON->true
