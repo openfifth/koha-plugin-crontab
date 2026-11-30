@@ -35,7 +35,7 @@ use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Job;
 # prose, a different class's method, or Getopt::Long::Descriptive imported
 # directly, none of which carry the args/required conventions parsed here.
 # The one command substitution a job command may contain is
-# $(date +FORMAT). FORMAT is a run of numeric strftime conversions
+# $(date +FORMAT), optionally $(date -d '-7 days' +FORMAT). FORMAT is a run of numeric strftime conversions
 # (year, month, day, hour, minute, second, day-of-year, weekday, week
 # numbers, epoch seconds) and plain separators. No conversion can produce
 # whitespace, a glob character or a leading '-', so the result is safe as an
@@ -43,6 +43,11 @@ use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Job;
 # and %n %t %% are deliberately left out.
 my $DATE_CONVERSIONS = 'YymdHIMSjuwUWVGgCFTDRs';
 my $DATE_LITERALS    = '\-_.:\/0-9';
+
+# The one date arithmetic allowed: -d '[+-]N unit'. GNU date's -d takes free
+# text (time zones, @epoch, 'next friday', ...), so only this fixed shape is
+# accepted: a sign, 1-4 digits, one space and a unit from a short list.
+my $DATE_OFFSET = '[+-][0-9]{1,4} (?:days?|weeks?|months?|years?)';
 
 my $DESCRIBE_OPTIONS_CALL = qr/^[ \t]*[^#\n]*?\bKoha::Script\s*->\s*describe_options\s*\(/m;
 
@@ -929,13 +934,14 @@ sub parse_command {
     my $date_token = sub {
         my $rest = substr( $command, $i );
         return unless $rest =~ /^\$\(\s*date\b/;
-        if ( $rest =~ /^(\$\(date \+%[$DATE_CONVERSIONS](?:%[$DATE_CONVERSIONS]|[$DATE_LITERALS])*\))/ ) {
+        if ( $rest =~ /^(\$\(date (?:-d '$DATE_OFFSET' )?\+%[$DATE_CONVERSIONS](?:%[$DATE_CONVERSIONS]|[$DATE_LITERALS])*\))/ ) {
             $i += length $1;
             $has_date = 1;
             return $1;
         }
-        $fail->( "only \$(date +FORMAT) is allowed as a command substitution, with FORMAT made of "
-                . "numeric conversions (%Y %m %d %H %M %S ...) and plain separators; no date options such as -d" );
+        $fail->( "only \$(date +FORMAT) or \$(date -d '-N days' +FORMAT) is allowed as a command substitution "
+                . "(offset: a sign, 1-4 digits and days, weeks, months or years, in single quotes, written -7 days not '7 days ago'; "
+                . "FORMAT: numeric conversions such as %Y %m %d %H %M %S and plain separators); no other date options" );
     };
 
     my $read_word = sub {

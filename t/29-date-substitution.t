@@ -52,6 +52,18 @@ my @good = (
     "$p --out /var/log/koha/run-\$(date +%F).log",
     "$p >> /var/log/koha/run-\$(date +%F).log 2>&1",
     "$p a#b",
+    # date arithmetic: -d '+/-N unit', one fixed spelling
+    "$p --from \$(date -d '-7 days' +%F)",
+    "$p --from=\$(date -d '-7 days' +%F) --confirm",
+    "$p --from \"\$(date -d '-7 days' +%F)\"",
+    "$p --where \"dateexpiry < '\$(date -d '-7 days' +%F)'\" --confirm",
+    "$p --from \$(date -d '+30 days' +%Y-%m-%d)",
+    "$p --from \$(date -d '-1 day' +%F)",
+    "$p --from \$(date -d '-2 weeks' +%F)",
+    "$p --from \$(date -d '-1 month' +%F)",
+    "$p --from \$(date -d '-3 years' +%F)",
+    "$p --from \$(date -d '-9999 days' +%s)",
+    "$p --a \$(date -d '-7 days' +%F)\$(date +%T)",
 );
 for my $cmd (@good) {
     my $r = $script->validate_command($cmd);
@@ -132,6 +144,65 @@ my @bad = (
     "$p --d \$(date +%F~)",
     "$p --d \$(date +%F=x)",
     "$p --d \$(date +%F#)",
+    # date arithmetic: only -d '[+-]N unit' followed by +FORMAT
+    "$p --d \$(date -d '7 days ago' +%F)",
+    "$p --d \$(date -d '7 days' +%F)",
+    "$p --d \$(date -d '-7 days ago' +%F)",
+    "$p --d \$(date -d \"-7 days\" +%F)",
+    "$p --d \$(date -d -7days +%F)",
+    "$p --d \$(date -d '-7days' +%F)",
+    "$p --d \$(date -d '-7  days' +%F)",
+    "$p --d \$(date -d ' -7 days' +%F)",
+    "$p --d \$(date -d '-7 days ' +%F)",
+    "$p --d \$(date -d '- 7 days' +%F)",
+    "$p --d \$(date -d '-7 DAYS' +%F)",
+    "$p --d \$(date -d '-7 hours' +%F)",
+    "$p --d \$(date -d '-7 minutes' +%F)",
+    "$p --d \$(date -d '-7 seconds' +%F)",
+    "$p --d \$(date -d '-7 fortnights' +%F)",
+    "$p --d \$(date -d '-7 weekdays' +%F)",
+    "$p --d \$(date -d '-0x7 days' +%F)",
+    "$p --d \$(date -d '-1e3 days' +%F)",
+    "$p --d \$(date -d '-12345 days' +%F)",
+    "$p --d \$(date -d '-7 days' -d '-1 day' +%F)",
+    "$p --d \$(date -d '-7 days' -u +%F)",
+    "$p --d \$(date -u -d '-7 days' +%F)",
+    "$p --d \$(date -d '-7 days' -f /etc/passwd +%F)",
+    "$p --d \$(date -d '-7 days' --iso-8601)",
+    "$p --d \$(date -d '-7 days' +%F x)",
+    "$p --d \$(date -d '-7 days')",
+    "$p --d \$(date -d '-7 days' +)",
+    "$p --d \$(date -d '-7 days' +%e)",
+    "$p --d \$(date -d '-7 days' +%c)",
+    "$p --d \$(date -d '-7 days' +\"%F\")",
+    "$p --d \$(date -d '-7 days' +%F;id)",
+    "$p --d \$(date -d '-7 days' +%F|id)",
+    "$p --d \$(date -d '-7 days'+%F)",
+    "$p --d \$(date -d'-7 days' +%F)",
+    "$p --d \$(date -d  '-7 days' +%F)",
+    "$p --d \$(date --date='-7 days' +%F)",
+    "$p --d \$(date --date '-7 days' +%F)",
+    "$p --d \$(date -d 'yesterday' +%F)",
+    "$p --d \$(date -d 'now' +%F)",
+    "$p --d \$(date -d '\@0' +%F)",
+    "$p --d \$(date -d '-7 days; id' +%F)",
+    "$p --d \$(date -d '-7 days \$(id)' +%F)",
+    "$p --d \$(date -d '-7 days `id`' +%F)",
+    "$p --d \$(date -d '\$(id)' +%F)",
+    "$p --d \$(date -d 'TZ=\"Pacific/Auckland\" -7 days' +%F)",
+    "$p --d \$(date -d '-7 days' '-1 day' +%F)",
+    "$p --d \$(date -d '-7 days -1 day' +%F)",
+    "$p --d \$(date -d '-7 days' +%F\$(id))",
+    "$p --d \$(date -d '-7 days\\' +%F)",
+    "$p --d \$(date -d '-7 days +%F)",
+    "$p --d \$(date -d \\'-7 days\\' +%F)",
+    # single quotes around the whole token would not expand it
+    "$p --from '\$(date -d '-7 days' +%F)'",
+    "$p --from '\$(date -d \\'-7 days\\' +%F)'",
+    # the dated token is still a value
+    "\$(date -d '-7 days' +%F) --x",
+    "$p --\$(date -d '-7 days' +%s)=1",
+    "$p -\$(date -d '-7 days' +%s)",
     # the token is a value, never an option name or the script
     "\$(date +%F) --x",
     "\$(date +%F)$p",
@@ -159,6 +230,7 @@ for my $cmd (@bad) {
 # --- reasons are useful ------------------------------------------------------------------------------------
 like( $script->validate_command("$p --where '\$(date +%F)'")->{error}, qr/single quote/i, 'single-quoted token: the error says single quotes do not expand' );
 like( $script->validate_command("$p --d \$(date -d x +%F)")->{error}, qr/date/i,           'date flags: the error names the date grammar' );
+like( $script->validate_command("$p --d \$(date -d '7 days ago' +%F)")->{error}, qr/-d '-N|-7 days|date/i, '7 days ago: the error points at the allowed form' );
 like( $script->validate_command("$p --x #y")->{error},                qr/comment/i,        'a word starting with # is refused as a comment' );
 
 # --- other command substitution is still refused ---------------------------------------------------------------

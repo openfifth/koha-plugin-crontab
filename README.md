@@ -44,11 +44,12 @@ The chain is stored as an ordered list of steps (`# @step-1:`, `# @step-2:` comm
 
 Over the REST API a job has either `command` (one command, unchanged) or `steps` (a list of up to 10 commands); sending both is refused. Responses always include `steps`; for a chain `command` is the rendered line, shown for display only (sending it back as `command` is refused because it contains `&&`).
 
-### Today's date: `$(date +FORMAT)`
+### Today's date: `$(date +FORMAT)` and `$(date -d '-7 days' +FORMAT)`
 
-A command's arguments may contain `$(date +FORMAT)`, replaced with the date or time each time the job runs. It is the only command substitution allowed, and it is a fixed pattern, not general substitution:
+A command's arguments may contain `$(date +FORMAT)`, replaced with the date or time each time the job runs, or `$(date -d '-7 days' +FORMAT)` for a date relative to it (for example `--expired_before=$(date -d '-7 days' +%F)` for "a week ago"). These two are the only command substitutions allowed, and they are fixed patterns, not general substitution:
 
-- The command inside must be exactly `date +FORMAT`: no other command, no options (so no `-d`, `-u`, `-f`, `-I`), nothing nested.
+- The command inside must be exactly `date +FORMAT` or `date -d 'OFFSET' +FORMAT`: no other command, nothing nested, and no other options (no `-u`, `-f`, `-I`, `--date`, a second `-d`).
+- `OFFSET` is a sign (`+` or `-`), one to four digits, one space and one of `day`, `days`, `week`, `weeks`, `month`, `months`, `year`, `years`, in single quotes: `-d '-7 days'`, `-d '+1 month'`. It is not the free-text language GNU date's `-d` normally accepts, so `'7 days ago'`, `yesterday`, `@epoch`, time zones, hours/minutes/seconds, several offsets and unsigned numbers are all refused. Month and year arithmetic follows GNU date, so `-1 month` from 31 March gives 3 March.
 - `FORMAT` starts with a conversion and contains only numeric conversions (`%Y %y %m %d %H %I %M %S %j %u %w %U %W %V %G %g %C %s`, and the shorthands `%F %T %D %R`) and the separators `- _ . : /` and digits. Conversions that vary by locale or pad with spaces (`%e %k %c %x %a %b`), `%n`, `%t`, `%%`, flags (`%-d`) and any quoting are refused. The result is therefore always a single word with no spaces, glob characters or leading `-`.
 - It works bare or inside double quotes. It does **not** work inside single quotes (the shell would not expand it), so that is refused rather than silently doing nothing. It cannot be the script itself or part of an option's name (`--$(date +%s)=1`).
 

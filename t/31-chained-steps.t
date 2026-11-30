@@ -256,6 +256,7 @@ for my $name ( sort keys %reject ) {
     unlike( $r->{error}, qr/^Step/, 'a single command keeps its plain, unnumbered error' );
 }
 
+ok( gate( [ $S1, "$P/update_patrons_category.pl --from=GS --to=EXPST --where \"dateexpiry < '\$(date -d '-7 days' +%F)'\" --confirm" ] )->{valid}, 'a step using date arithmetic passes' );
 ok( gate( [ "$P/strict.pl --hours 3", $S2 ] )->{valid}, 'a step that supplies its required option passes' );
 ok( gate( [ "$P/needs_arg.pl d", $S2 ] )->{valid},       '...and one that supplies its argument' );
 ok( gate( [ "$P/hours.pl", $S2 ], schedule => '0 3 * * *' )->{valid}, '...and one scheduled inside its hours' );

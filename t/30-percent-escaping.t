@@ -42,6 +42,7 @@ my @commands = (
     '$KOHA_CRON_PATH/x.pl 100%% sure',
     '$KOHA_CRON_PATH/x.pl %',
     '$KOHA_CRON_PATH/x.pl --a $(date +%Y%m%d) --b $(date +%H:%M)',
+    '$KOHA_CRON_PATH/x.pl --where "dateexpiry < \'$(date -d \'-7 days\' +%F)\'" --confirm',
     '$KOHA_CRON_PATH/x.pl no percent here',
 );
 
