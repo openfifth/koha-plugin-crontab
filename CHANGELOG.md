@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`$(date +FORMAT)` in command arguments** (for example `--expired_before=$(date +%F)`). It is a closed grammar, not general command substitution: exactly `date +FORMAT`, no options such as `-d`, numeric strftime conversions and plain separators only, never in single quotes, never as the script or part of an option name. The UI marks the token in job displays.
+
+### Changed
+
+- **`%` is now escaped for cron by the plugin.** Cron treats an unescaped `%` as a newline; the plugin now writes every `%` in a command as `\%` and reads it back as `%`, so commands are typed and shown with a plain `%`. A `\%` sent by an older client is taken as `%`, so the written line is the same as before. A command that was saved with a bare `%` (which cron split into stdin) is written escaped the next time the job is saved.
+- A word starting with an unquoted `#` is refused in a command: the shell would treat it as a comment and silently drop the rest of the line.
+- The parameter builder no longer escapes `%` itself and writes a value containing `$(date +...)` bare or in double quotes.
+
 ## [1.11.1] - 2026-11-25
 
 ### Changed

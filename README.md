@@ -29,6 +29,24 @@ Both allowlists can also be configured via the koha-conf.xml file (see below).
 
 **An empty script policy means no scripts can be scheduled.** Nothing is permitted until the policy lists scripts (on the Configure page, or in a server policy file; see below). On a fresh install the plugin seeds a short list of the routine scheduled jobs librarians most often want to control (`runreport.pl`, `longoverdue.pl`, `update_patrons_category.pl`, `process_message_queue.pl`, `holds/holds_reminder.pl`) from [`default-policy.yaml`](Koha/Plugin/Com/OpenFifth/Crontab/default-policy.yaml) inside the plugin. Scripts that can do a lot of damage with the wrong arguments (`cleanup_database.pl`, `gather_print_notices.pl`) are deliberately left out; add them yourself if you want them. The seed happens once, at install time: it can be freely edited from the Configure page afterwards, and upgrading never overwrites a policy you've already configured. If a server policy file is configured, nothing is seeded, because the server policy applies as written.
 
+## Today's date in commands: `$(date +FORMAT)`
+
+A command's arguments may contain `$(date +FORMAT)`, replaced with the date or time each time the job runs. It is the only command substitution allowed, and it is a fixed pattern, not general substitution:
+
+- The command inside must be exactly `date +FORMAT`: no other command, no options (so no `-d`, `-u`, `-f`, `-I`), nothing nested.
+- `FORMAT` starts with a conversion and contains only numeric conversions (`%Y %y %m %d %H %I %M %S %j %u %w %U %W %V %G %g %C %s`, and the shorthands `%F %T %D %R`) and the separators `- _ . : /` and digits. Conversions that vary by locale or pad with spaces (`%e %k %c %x %a %b`), `%n`, `%t`, `%%`, flags (`%-d`) and any quoting are refused. The result is therefore always a single word with no spaces, glob characters or leading `-`.
+- It works bare or inside double quotes. It does **not** work inside single quotes (the shell would not expand it), so that is refused rather than silently doing nothing. It cannot be the script itself or part of an option's name (`--$(date +%s)=1`).
+
+In a crontab line a bare `%` means newline, so the plugin writes every `%` as `\%` and reads it back as `%`. You always type and see a plain `%`. A literal `%` elsewhere (`--like 50%`) works for the same reason.
+
+### What this does and does not allow
+
+Allowed: `$(date +FORMAT)` as above, in addition to quoting, `$NAME`/`${NAME}` and redirections.
+
+Still refused: `;`, `|`, `||`, `&`, `&&`, backticks, any other `$(...)`, subshells, here-documents, newlines, job-level environment variables, a word starting with `#` (a shell comment would silently drop the rest of the line), and a script that is not on the policy.
+
+Not changed: allowing a script allows whatever it can do with any arguments (see below).
+
 ## Policy files
 
 The script policy is a YAML document. The same schema is used by the server policy file (see `koha_plugin_crontab_script_policy` below) and is what the Configure page stores for the library policy. The shipped [`default-policy.yaml`](Koha/Plugin/Com/OpenFifth/Crontab/default-policy.yaml) is a complete, commented example.

@@ -72,6 +72,43 @@ sub new {
     return $self;
 }
 
+=head2 escape_percent / unescape_percent / event_command
+
+In a crontab line an unescaped C<%> is not part of the command: cron turns the
+first one into a newline and feeds everything after it to the command as
+standard input. A command that really contains C<%> (C<date +%F>) is
+therefore written with each C<%> as C<\%>. The plugin does that on write
+(C<escape_percent>) and undoes it on read (C<unescape_percent>), so
+everything above the file works with the plain text. C<event_command> is the
+logical command of a C<Config::Crontab::Event>.
+
+    my $text = $job->event_command($event);
+
+=cut
+
+sub escape_percent   { my ( $self, $text ) = @_; $text =~ s/%/\\%/g;  return $text }
+sub unescape_percent { my ( $self, $text ) = @_; $text =~ s/\\%/%/g; return $text }
+sub event_command    { my ( $self, $event ) = @_; return $self->unescape_percent( $event->command ) }
+
+=head2 normalize_command
+
+A command as a client sent it: trimmed, with a cron-style C<\%> taken as a
+plain C<%>. Clients (and the old parameter builder) wrote the cron escape
+themselves; to the shell C<\%> is the same plain C<%>, so it is accepted
+rather than refused, and the line written is the same as before.
+
+    my $command = $job->normalize_command($text);
+
+=cut
+
+sub normalize_command {
+    my ( $self, $command ) = @_;
+    return $command unless defined $command && !ref $command;
+    $command =~ s/^\s+|\s+$//g;
+    $command =~ s/\\%/%/g;
+    return $command;
+}
+
 =head2 parse_job_metadata
 
 Parse metadata from comment block above a cron entry
@@ -144,6 +181,8 @@ sub validate_job_fields {
             if ref $value || $value =~ /[\r\n\0]/;
         return { valid => 0, error => "Field '$field' is too long (maximum $limits{$field} characters)" }
             if length $value > $limits{$field};
+        return { valid => 0, error => "Field '$field' must not escape a percent sign (write '%', not '\\%'): the plugin escapes it for cron itself" }
+            if $field eq 'command' && $value =~ /\\%/;
     }
 
     if ( defined $data->{environment} ) {
@@ -284,7 +323,7 @@ sub create_job_block {
     # Add the cron entry with active flag based on enabled status
     my $event = Config::Crontab::Event->new(
         -datetime => $job_data->{schedule},
-        -command  => $job_data->{command}
+        -command  => $self->escape_percent( $job_data->{command} )
     );
 
     # Set active flag (1 = enabled/uncommented, 0 = disabled/commented)
@@ -362,7 +401,7 @@ sub get_plugin_managed_jobs {
             name        => $metadata->{name}        || '',
             description => $metadata->{description} || '',
             schedule    => $event->datetime,
-            command     => $event->command,
+            command     => $self->event_command($event),
             environment => \%environment,
             created     => $metadata->{created} || '',
             updated     => $metadata->{updated} || '',
@@ -412,7 +451,7 @@ sub get_all_crontab_entries {
         for my $event (@events) {
             my $entry = {
                 schedule => $event->datetime,
-                command  => $event->command,
+                command  => $self->event_command($event),
                 managed  => $is_managed    ? 1 : 0,
                 enabled  => $event->active ? 1 : 0,
                 comments => \@comment_text,
@@ -549,7 +588,7 @@ sub update_job_block {
 
     unless ( $job_data->{command} ) {
         my @events = $block->select( -type => 'event' );
-        $job_data->{command} = $events[0]->command if @events;
+        $job_data->{command} = $self->event_command( $events[0] ) if @events;
     }
 
     # Get existing environment if not provided
@@ -600,7 +639,7 @@ sub find_unmanaged_entry {
         next unless _comments_match( \@block_comments, $comments );
 
         for my $event ( $block->select( -type => 'event' ) ) {
-            next unless $event->datetime eq $schedule && $event->command eq $command;
+            next unless $event->datetime eq $schedule && $self->event_command($event) eq $command;
             return ( $block, $event );
         }
     }

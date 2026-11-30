@@ -33,6 +33,16 @@ use Text::ParseWords qw(shellwords);
 # comment. Anchored deliberately: a bare "describe_options(" would also match
 # prose, a different class's method, or Getopt::Long::Descriptive imported
 # directly, none of which carry the args/required conventions parsed here.
+# The one command substitution a job command may contain is
+# $(date +FORMAT). FORMAT is a run of numeric strftime conversions
+# (year, month, day, hour, minute, second, day-of-year, weekday, week
+# numbers, epoch seconds) and plain separators. No conversion can produce
+# whitespace, a glob character or a leading '-', so the result is safe as an
+# unquoted word. Padding/locale-dependent conversions (%e %k %c %x %a %b ...)
+# and %n %t %% are deliberately left out.
+my $DATE_CONVERSIONS = 'YymdHIMSjuwUWVGgCFTDRs';
+my $DATE_LITERALS    = '\-_.:\/0-9';
+
 my $DESCRIBE_OPTIONS_CALL = qr/^[ \t]*[^#\n]*?\bKoha::Script\s*->\s*describe_options\s*\(/m;
 
 =head1 NAME
@@ -910,14 +920,36 @@ sub parse_command {
 
     # Read one word starting at $i, stopping (without consuming) at
     # whitespace or an unquoted shell metacharacter.
+    my $has_date = 0;
+
+    # At a '$': if a closed-grammar date token starts here, consume it and
+    # return its text; if it merely looks like a date substitution, refuse
+    # with a specific reason; otherwise return undef.
+    my $date_token = sub {
+        my $rest = substr( $command, $i );
+        return unless $rest =~ /^\$\(\s*date\b/;
+        if ( $rest =~ /^(\$\(date \+%[$DATE_CONVERSIONS](?:%[$DATE_CONVERSIONS]|[$DATE_LITERALS])*\))/ ) {
+            $i += length $1;
+            $has_date = 1;
+            return $1;
+        }
+        $fail->( "only \$(date +FORMAT) is allowed as a command substitution, with FORMAT made of "
+                . "numeric conversions (%Y %m %d %H %M %S ...) and plain separators; no date options such as -d" );
+    };
+
     my $read_word = sub {
         my $buf  = '';
         my $have = 0;
+        $has_date = 0;
         while ( $i < $n ) {
             my $c = $chars[$i];
             last if $c =~ /\s/ || $c =~ /[;|&<>()]/;
 
             if ( $c eq '`' ) { $fail->('backtick command substitution') }
+
+            # A word starting with an unquoted '#' is a comment to the shell:
+            # everything after it would silently not run.
+            $fail->("'#' starting a word (a comment: the rest of the line would not run)") if $c eq '#' && !$have && $buf eq '';
 
             if ( $c eq '\\' ) {
                 $i++;
@@ -932,7 +964,10 @@ sub parse_command {
                 my $end = $i + 1;
                 $end++ while $end < $n && $chars[$end] ne "'";
                 $fail->('unterminated single quote') if $end >= $n;
-                $buf .= join( '', @chars[ $i + 1 .. $end - 1 ] );
+                my $quoted = join( '', @chars[ $i + 1 .. $end - 1 ] );
+                $fail->("\$(date ...) inside single quotes (single quotes do not expand it: use double quotes)")
+                    if $quoted =~ /\$\(\s*date\b/;
+                $buf .= $quoted;
                 $have = 1;
                 $i    = $end + 1;
                 next;
@@ -953,6 +988,7 @@ sub parse_command {
                     }
                     $fail->('backtick command substitution') if $d eq '`';
                     if ( $d eq '$' ) {
+                        if ( defined( my $token = $date_token->() ) ) { $buf .= $token; next; }
                         my $next = $i + 1 < $n ? $chars[ $i + 1 ] : '';
                         $fail->('command substitution or special parameter expansion')
                             unless $next =~ /[A-Za-z_]/ || ( $next eq '{' );
@@ -966,6 +1002,7 @@ sub parse_command {
             }
 
             if ( $c eq '$' ) {
+                if ( defined( my $token = $date_token->() ) ) { $buf .= $token; $have = 1; next; }
                 my $next = $i + 1 < $n ? $chars[ $i + 1 ] : '';
                 if ( $next eq '{' ) {
                     my $rest = join( '', @chars[ $i .. $n - 1 ] );
@@ -979,7 +1016,7 @@ sub parse_command {
             $have = 1;
             $i++;
         }
-        return ( $buf, $have );
+        return ( $buf, $have, $has_date );
     };
 
     my $skip_space = sub { $i++ while $i < $n && $chars[$i] =~ /\s/ };
@@ -1034,7 +1071,15 @@ sub parse_command {
                 $fail->( $names{$c} );
             }
 
-            my ( $word, $have ) = $read_word->();
+            my ( $word, $have, $dated ) = $read_word->();
+            if ($dated) {
+
+                # The date is a value: never the script, never part of an
+                # option's name (the text before its first '=').
+                $fail->('$(date ...) as the script to run') unless @words;
+                my ($name_part) = split /=/, $word, 2;
+                $fail->('$(date ...) inside an option name') if $word =~ /^-/ && $name_part =~ /\$\(date /;
+            }
             push @words, $word if $have;
         }
         1;

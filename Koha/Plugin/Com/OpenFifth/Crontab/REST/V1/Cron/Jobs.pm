@@ -1101,6 +1101,9 @@ error string, or undef if the request is acceptable.
 sub _fields_error {
     my ( $job_model, $body, $existing_environment ) = @_;
 
+    # Clients written before the plugin escaped % for cron itself sent "\%"
+    $body->{command} = $job_model->normalize_command( $body->{command} ) if defined $body->{command};
+
     my $check = $job_model->validate_job_fields($body);
     return $check->{error} unless $check->{valid};
 

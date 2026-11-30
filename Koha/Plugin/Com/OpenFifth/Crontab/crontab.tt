@@ -38,6 +38,12 @@
 #crontab_plugin_admin .diff-del { background-color: #ffeef0; }
 #crontab_plugin_admin .diff-gap { color: #6c757d; font-style: italic; }
 #crontab_plugin_admin .diff-box { max-height: 28rem; overflow: auto; border: 1px solid #dee2e6; border-radius: 0.25rem; }
+#crontab_plugin_admin .crontab-date {
+    background-color: #fff3cd;
+    border-bottom: 1px dotted #856404;
+    border-radius: 0.125rem;
+    cursor: help;
+}
 .btn-xs {
     padding: 0.125rem 0.375rem;
     font-size: 0.75rem;
@@ -311,6 +317,11 @@
                                         </div>
                                         <div id="script-options">
                                             <!-- Options will be dynamically added here -->
+                                        </div>
+                                        <div class="form-text mb-2">
+                                            In a value, <code>$(date +%F)</code> stands for today's date each time the job
+                                            runs. Only numeric formats are allowed (<code>%Y %m %d %H %M %S %F %T</code>
+                                            and separators such as <code>- : . /</code>).
                                         </div>
                                         <div class="mt-2">
                                             <button type="button" class="btn btn-sm btn-primary" id="build-command">
@@ -734,14 +745,7 @@
                     }
 
                     // Build command cell with documentation button if it's a Perl script
-                    let scriptInfo = extractScriptInfo(job.command);
-                    let commandHtml = '<div><code>' + escapeHtml(job.command) + '</code>';
-                    if (scriptInfo.isPerlScript) {
-                        // Escape command for use in data attribute
-                        let escapedCommand = job.command.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-                        commandHtml += ' <button class="btn btn-xs btn-info view-doc-btn ms-1" data-command="' + escapedCommand + '" title="View documentation"><i class="fa fa-book"></i></button>';
-                    }
-                    commandHtml += '</div>';
+                    let commandHtml = '<div>' + commandCellHtml(job.command) + '</div>';
 
                     let actions = `
                         <button class="btn btn-xs btn-primary edit-job" data-job-id="${job.id}">
@@ -1047,14 +1051,7 @@
                         }
 
                         // Build command cell with documentation button if it's a Perl script
-                        let scriptInfo = extractScriptInfo(entry.command);
-                        let commandHtml = '<div><code>' + escapeHtml(entry.command) + '</code>';
-                        if (scriptInfo.isPerlScript) {
-                            // Escape command for use in data attribute
-                            let escapedCommand = entry.command.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-                            commandHtml += ' <button class="btn btn-xs btn-info view-doc-btn ms-1" data-command="' + escapedCommand + '" title="View documentation"><i class="fa fa-book"></i></button>';
-                        }
-                        commandHtml += '</div>';
+                        let commandHtml = '<div>' + commandCellHtml(entry.command) + '</div>';
 
                         let escapedScheduleAttr = entry.schedule.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
                         let escapedCommandAttr = entry.command.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -1401,6 +1398,25 @@
             // Script Picker Functions
             let currentScriptData = null;
 
+            // $(date +FORMAT): the one substitution the server accepts in a command
+            const DATE_TOKEN = "\\$\\(date \\+[A-Za-z0-9_.:\\/%-]*\\)";
+
+            // A command for display: HTML-escaped, each $(date +FORMAT) marked so it is
+            // clear it is replaced by the date when the job runs, and a documentation
+            // button for Perl scripts
+            function commandCellHtml(command) {
+                let html = escapeHtml(command).replace(new RegExp(DATE_TOKEN, 'g'), function(token) {
+                    let format = token.match(/\+([^)]*)\)$/)[1];
+                    return '<span class="crontab-date" title="Replaced with today\'s date each time the job runs (format ' + format + ')">' + token + '</span>';
+                });
+                let out = '<code>' + html + '</code>';
+                if (extractScriptInfo(command).isPerlScript) {
+                    let escapedCommand = command.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+                    out += ' <button class="btn btn-xs btn-info view-doc-btn ms-1" data-command="' + escapedCommand + '" title="View documentation"><i class="fa fa-book"></i></button>';
+                }
+                return out;
+            }
+
             // Helper function to extract script information from command
             function extractScriptInfo(command) {
                 if (!command) return { scriptPath: '', scriptName: '', isPerlScript: false };
@@ -1423,15 +1439,35 @@
             }
 
             // Shell-quote a parameter value for safe inclusion in a crontab command.
-            // Cron expands bare % to newline before the shell sees the line, so those
-            // are always backslash-escaped. Values containing shell word-splitting or
-            // metacharacters are wrapped in single quotes.
+            // Values containing shell word-splitting or metacharacters are wrapped in
+            // single quotes.
             function shellQuoteValue(value) {
                 if (value === null || value === undefined) return value;
                 let s = String(value);
-                s = s.replace(/%/g, '\\%');
-                if (!/[ \t"'\\$`|&;()<>!*?[\]{}~]/.test(s)) return s;
+
+                // The plugin escapes % for cron itself, so it is written as is. A value
+                // may contain $(date +FORMAT): that must stay live, so it is left bare,
+                // or inside double quotes (single quotes would not expand it).
+                let dateToken = /\$\(date \+[A-Za-z0-9_.:\/%-]*\)/;
+                if (dateToken.test(s)) {
+                    let rest = s.replace(new RegExp(dateToken.source, 'g'), '');
+                    if (!/[ \t"'\\$`|&;()<>!*?[\]{}~#]/.test(rest)) return s;
+                    return '"' + s.split(/(\$\(date \+[A-Za-z0-9_.:\/%-]*\))/).map(function(part, i) {
+                        return i % 2 ? part : part.replace(/[\\"$`]/g, '\\$&');
+                    }).join('') + '"';
+                }
+
+                if (!/[ \t"'\\$`|&;()<>!*?[\]{}~#]/.test(s)) return s;
                 return "'" + s.replace(/'/g, "'\\''") + "'";
+            }
+
+            // The value inside a quoted word as the builder wrote it (the inverse of
+            // shellQuoteValue, as far as the parameter form needs)
+            function unquoteShellValue(value) {
+                if (value.length >= 2 && value[0] === '"' && value[value.length - 1] === '"') {
+                    return value.slice(1, -1).replace(/\\([\\"$`])/g, '$1');
+                }
+                return value.replace(/^["']|["']$/g, '');
             }
 
             // Helper function to escape HTML
@@ -1973,7 +2009,7 @@
                 let result = { flags: {}, positional: [] };
 
                 // Split command by spaces, but preserve values with spaces in quotes
-                let parts = command.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+                let parts = command.match(/(?:[^\s"'$]+|"(?:[^"\\]|\\.)*"|'[^']*'|\$\(date \+[^)\s]*\)|\$)+/g) || [];
 
                 // Skip first part (script path)
                 for (let i = 1; i < parts.length; i++) {
@@ -1988,7 +2024,7 @@
 
                             // Remove quotes if present
                             if (typeof value === 'string') {
-                                value = value.replace(/^["']|["']$/g, '');
+                                value = unquoteShellValue(value);
                             }
 
                             if (result.flags.hasOwnProperty(name)) {
@@ -2017,8 +2053,7 @@
                     }
                     // Positional argument (no leading -)
                     else {
-                        let value = part.replace(/^["']|["']$/g, '');
-                        result.positional.push(value);
+                        result.positional.push(unquoteShellValue(part));
                     }
                 }
 
