@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing tag (vX.Y.Z) to build and release without running the test matrix, e.g. when upstream KTD images are unavailable'
+        required: false
+        default: ''
   push:
     branches:
       - main
@@ -49,7 +54,7 @@ jobs:
   unit_tests:
     name: Run unit tests
     needs: guard
-    if: needs.guard.outputs.skip != 'true'
+    if: needs.guard.outputs.skip != 'true' && inputs.release_tag == ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -163,17 +168,30 @@ jobs:
 
   release:
     needs: unit_tests
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Tag push: only after the test matrix passed. Manual dispatch with a
+    # release_tag: the matrix is skipped on purpose, build that tag directly.
+    if: >-
+      always() && (
+        (startsWith(github.ref, 'refs/tags/v') && needs.unit_tests.result == 'success') ||
+        inputs.release_tag != ''
+      )
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     permissions:
       contents: write
       issues: read
       pull-requests: read
 
     steps:
+      - name: Validate release tag
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad tag: $RELEASE_TAG"; exit 1; }
+
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          ref: refs/tags/${{ env.RELEASE_TAG }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -199,7 +217,7 @@ jobs:
         id: kpz
         uses: "bywatersolutions/github-action-koha-plugin-create-kpz@v3"
         with:
-          release-version: ${{ github.ref_name }}
+          release-version: ${{ env.RELEASE_TAG }}
           release-name: ${{ github.event.repository.name }}
           minimum-version: ${{ steps.koha-version-oldstable.outputs.version-major-minor }}
           plugin-module: ${{ steps.package.outputs.plugin_path }}
@@ -207,6 +225,7 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v1
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           files: |
             ${{ steps.kpz.outputs.filename }}
             CHANGELOG.md
