@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-11-30
+
 ### Added
 
 - **Chained steps.** A job can run several approved commands in order, each only if the previous one succeeded (`&&`), so ordering holds even when a step overruns its slot. The job form lists the steps, with add, edit, reorder and remove. The steps are stored in the job block (`# @step-N:`); the plugin renders the `&&` joins itself, and a command typed with `&&` is still refused. Every step goes through the same checks as a single command (script policy, required options and arguments, `non_repeatable`, `allowed_hours`) when a job is added, updated, enabled or migrated and when a backup is restored. A chain whose crontab line no longer matches its recorded steps (hand-edited) is flagged, cannot be enabled and blocks a restore.
