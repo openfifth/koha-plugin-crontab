@@ -35,7 +35,7 @@ use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access;
 use Koha::Plugin::Com::OpenFifth::Crontab::Cron::File;
 use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Script;
 
-our $VERSION         = '1.12.0';
+our $VERSION         = '1.13.0';
 our $MINIMUM_VERSION = "25.05.00";
 
 our $metadata = {
@@ -45,7 +45,7 @@ our $metadata = {
     # not 'license', so the licence is also stated in the description.
     description     => 'Script scheduling. Licensed under AGPL-3.0-or-later.',
     date_authored   => '2023-04-25',
-    date_updated    => '2026-11-30',
+    date_updated    => '2026-12-23',
     minimum_version => $MINIMUM_VERSION,
     maximum_version => undef,
     version         => $VERSION,

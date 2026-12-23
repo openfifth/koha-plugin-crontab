@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-23
+
 ### Changed
 
 - **Access is controlled by Koha staff permissions instead of the plugin's own user allowlist.** Koha's `plugins_admin` now gives read-only access (view jobs, scripts, system entries and crontab versions, download a backup). A new `plugins_crontab_edit` permission, added on install and upgrade, is needed as well to add, edit, migrate, enable, disable or delete jobs and to restore a version. Superlibrarians and holders of the whole Plugins permission have both. The Crontab page hides the controls a read-only user cannot use, and the server enforces it in the REST API. The Configure page lists the staff who can change the crontab, linked to their permissions.
