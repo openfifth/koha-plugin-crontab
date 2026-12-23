@@ -25,6 +25,7 @@ use Mojo::Base 'Mojolicious::Controller';
 use C4::Context;
 use Koha::Plugin::Com::OpenFifth::Crontab;
 use Koha::Plugin::Com::OpenFifth::Crontab::Cron::File;
+use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access;
 use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Script;
 use Try::Tiny;
 use Mojo::JSON;
@@ -46,7 +47,7 @@ List all available scripts from KOHA_CRON_PATH
 sub list {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{read}) ) { return $r; }
 
     try {
         my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
@@ -99,7 +100,7 @@ Get detailed documentation and options for a specific script
 sub get {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{read}) ) { return $r; }
 
     my $script_name = $c->validation->param('name');
 
@@ -178,51 +179,5 @@ sub get {
 }
 
 =head2 Internal Methods
-
-=head3 _check_user_allowlist
-
-Check if the current user is authorized to use the plugin
-
-=cut
-
-sub _check_user_allowlist {
-    my ($c) = @_;
-
-    # Check if user is logged in
-    my $userenv = C4::Context->userenv;
-    unless ( $userenv && $userenv->{number} ) {
-        return $c->render(
-            status  => 401,
-            openapi => { error => "Authentication required" }
-        );
-    }
-
-    # Superlibrarians always have access
-    my $is_superlibrarian = $userenv->{flags} && $userenv->{flags} == 1;
-    return if $is_superlibrarian;
-
-    # Check allowlist if configured
-    my $plugin         = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
-    my $user_allowlist = $plugin->retrieve_data('user_allowlist');
-
-    if ($user_allowlist) {
-        my @borrowernumbers = split( /\s*,\s*/, $user_allowlist );
-        my $bn              = $userenv->{number};
-
-        if ( grep( /^$bn$/, @borrowernumbers ) ) {
-            return;
-        }
-        else {
-            return $c->render(
-                status  => 401,
-                openapi =>
-                  { error => "You are not authorised to use this plugin" }
-            );
-        }
-    }
-
-    # If no allowlist is configured, allow access
-    return;
-}
 
 1;

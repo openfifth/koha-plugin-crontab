@@ -31,6 +31,7 @@ use JSON qw(encode_json decode_json);
 use YAML::XS qw(Dump);
 
 use C4::Context;
+use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access;
 use Koha::Plugin::Com::OpenFifth::Crontab::Cron::File;
 use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Script;
 
@@ -52,6 +53,20 @@ our $metadata = {
     license_url     => 'https://www.gnu.org/licenses/agpl-3.0.html',
 };
 
+# Permissions this plugin adds to Koha's "plugins" flag. Reading the crontab
+# needs Koha's own plugins_admin; changing it needs this one as well. The code
+# has to be a method name (run.pl checks plugins_<method>), hence crontab_edit
+# below, and it is prefixed so it cannot collide with Koha's own permissions.
+our @PERMISSIONS = (
+    {
+        code        => 'crontab_edit',
+        description => 'Add, change, migrate, enable, disable and delete crontab jobs and restore crontab versions',
+    },
+);
+
+# Koha's own sub-permissions of "plugins": never claimed or removed by a plugin.
+our %RESERVED_PERMISSIONS = map { $_ => 1 } qw( manage tool report admin acquisitions configure );
+
 sub new {
     my ( $class, $args ) = @_;
 
@@ -65,24 +80,20 @@ sub admin {
     my ( $self, $args ) = @_;
     my $cgi = $self->{'cgi'};
 
-    # Check user authorization
+    # Koha's run.pl has already required plugins_admin for this method;
+    # check again so the page never relies on that alone. Changing anything
+    # needs the plugin's own crontab_edit permission on top (see Cron::Access).
     my $userenv = C4::Context->userenv;
-    my $is_superlibrarian = $userenv->{flags} && $userenv->{flags} == 1;
-
-    unless ($is_superlibrarian) {
-        if ( my $user_allowlist = $self->retrieve_data('user_allowlist') ) {
-            my @borrowernumbers = split( /\s*,\s*/, $user_allowlist );
-            my $bn              = $userenv->{number};
-            unless ( grep( /^$bn$/, @borrowernumbers ) ) {
-                my $t = $self->get_template( { file => 'access_denied.tt' } );
-                $self->output_html( $t->output() );
-                exit 0;
-            }
-        }
+    unless ( Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->can_read($userenv) ) {
+        my $t = $self->get_template( { file => 'access_denied.tt' } );
+        $self->output_html( $t->output() );
+        exit 0;
     }
+    my $can_write = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->can_write($userenv) ? 1 : 0;
 
     # Show the modern job management interface
     my $template = $self->get_template( { file => 'crontab.tt' } );
+    $template->param( can_write => $can_write );
 
     # Tell the admin up front if nothing can be scheduled yet, rather than
     # leaving them with an empty script browser and an unexplained error.
@@ -134,7 +145,8 @@ sub configure {
         ## Grab the values we already have for our settings, if any exist
         $template->param(
             enable_logging   => $self->retrieve_data('enable_logging'),
-            user_allowlist   => $self->retrieve_data('user_allowlist'),
+            permission_holders => [ Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->permission_holders ],
+            write_permission   => $PERMISSIONS[0]{code},
             script_policy    => $self->_library_policy_json($script_model),
             server_policy    => encode_json( { scripts => $server_policy } ),
             backup_retention => $self->retrieve_data('backup_retention') || 10,
@@ -163,7 +175,6 @@ sub configure {
                 # scalar(): in a hash constructor param() would run in list context,
                 # so a repeated parameter could inject extra keys into the stored settings.
                 enable_logging   => scalar $cgi->param('enable_logging'),
-                user_allowlist   => scalar $cgi->param('user_allowlist'),
                 script_policy    => $policy_yaml,
                 backup_retention => $backup_retention,
             }
@@ -192,6 +203,9 @@ sub upgrade {
     }
 
     $self->store_data( { script_allowlist => undef } );
+
+    $self->_add_permissions;
+    $self->_migrate_user_allowlist;
 
     return 1;
 }
@@ -241,6 +255,13 @@ sub _library_policy_json {
 
 sub install() {
     my ( $self, $args ) = @_;
+
+    $self->_add_permissions;
+
+    # A fresh install has no allowlist to migrate. Without this, a later upgrade
+    # would take the empty allowlist for "everyone could write" and grant
+    # crontab_edit to every plugins_admin holder.
+    $self->store_data( { permissions_migrated => 1 } );
 
     # Ensure backup directory exists
     my $backup_dir = $self->mbf_dir . '/backups';
@@ -436,8 +457,183 @@ sub persistent_backup_dir {
     return Koha::Plugin::Com::OpenFifth::Crontab::Cron::File::persistent_backup_dir();
 }
 
+=head2 crontab_edit
+
+The method named by the C<crontab_edit> permission, as C<run.pl> requires. It
+only opens the same page as C<admin>; whether the user may change anything is
+decided by C<Cron::Access>, not by which method they came in through.
+
+=cut
+
+sub crontab_edit {
+    my ( $self, $args ) = @_;
+    return $self->admin($args);
+}
+
+=head2 intranet_js
+
+Labels the plugin's permission on the staff patron permissions page, which
+shows nothing for a permission Koha does not know. Best-effort: it depends on
+that page's markup, and the worst case is an unlabelled checkbox.
+
+=cut
+
+sub intranet_js {
+    my ($self) = @_;
+
+    my $labels = { map { $_->{code} => $_->{description} } @PERMISSIONS };
+    my $json   = JSON->new->canonical->encode($labels);
+    $json =~ s{</}{<\\/}g;    # never let the data close the <script>
+
+    my $nonce = _csp_nonce();
+    return "<script$nonce>" . <<"JS";
+(function () {
+    var labels = $json;
+    var init = function (\$) {
+        \$.each(labels, function (code, label) {
+            \$('#plugins_' + code + ' ~ label').empty().append(
+                \$('<span class="sub_permission"></span>').text(label + ' ').append(
+                    \$('<span class="permissioncode"></span>').text('(' + code + ')')
+                )
+            );
+        });
+    };
+    var wait = function () {
+        if (window.jQuery) { window.jQuery(function () { init(window.jQuery); }); }
+        else { setTimeout(wait, 50); }
+    };
+    wait();
+})();
+</script>
+JS
+}
+
+# Returns the ' nonce="..."' attribute for an inline <script> when Koha enforces
+# a Content-Security-Policy, otherwise ''.
+sub _csp_nonce {
+    return '' unless C4::Context->preference('Version') >= 26.05;
+
+    require Koha::ContentSecurityPolicy;
+    my $csp = Koha::ContentSecurityPolicy->new();
+    return $csp->is_enabled ? ' nonce="' . $csp->get_nonce . '"' : '';
+}
+
+# Adds the permissions in @PERMISSIONS and remembers which ones this plugin
+# actually created, so uninstalling never removes one that belongs to Koha or
+# to another plugin. Idempotent.
+sub _add_permissions {
+    my ($self) = @_;
+
+    my $dbh   = C4::Context->dbh;
+    my $owned = $self->_owned_permissions;
+
+    for my $permission (@PERMISSIONS) {
+        my $code = $permission->{code};
+        die "'$code' is a Koha permission and cannot be used by a plugin" if $RESERVED_PERMISSIONS{$code};
+
+        my $added = $dbh->do(
+            q{
+                INSERT IGNORE INTO permissions (module_bit, code, description)
+                SELECT bit, ?, ? FROM userflags WHERE flag = 'plugins'
+            }, undef, $code, $permission->{description}
+        );
+        $owned->{$code} = 1 if $added && $added > 0;    # "0E0" when the row existed
+    }
+
+    $self->store_data( { owned_permissions => join q{,}, sort keys %{$owned} } );
+
+    return 1;
+}
+
+# Removes the permissions this plugin created, unless a staff member still
+# holds one, in which case it stays rather than being silently revoked.
+sub _remove_permissions {
+    my ($self) = @_;
+
+    my $dbh = C4::Context->dbh;
+
+    for my $code ( keys %{ $self->_owned_permissions } ) {
+        $dbh->do(
+            q{
+                DELETE FROM permissions
+                WHERE code = ?
+                  AND module_bit = (SELECT bit FROM userflags WHERE flag = 'plugins')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM user_permissions up
+                      WHERE up.code = permissions.code AND up.module_bit = permissions.module_bit
+                  )
+            }, undef, $code
+        );
+    }
+
+    return 1;
+}
+
+sub _owned_permissions {
+    my ($self) = @_;
+
+    return { map { $_ => 1 } grep { length } split /,/, $self->retrieve_data('owned_permissions') // q{} };
+}
+
+=head2 _migrate_user_allowlist
+
+Replaces the old user allowlist setting with the crontab_edit permission, once.
+Staff on the allowlist are granted it. With no allowlist everyone who could use
+the plugin could change the crontab, so staff holding plugins_admin are granted
+it instead, which keeps what they could do. Holders of the whole Koha plugins
+permission and superlibrarians need nothing. The setting is then cleared.
+
+=cut
+
+sub _migrate_user_allowlist {
+    my ($self) = @_;
+
+    return 1 if $self->retrieve_data('permissions_migrated');
+
+    my $dbh = C4::Context->dbh;
+    my ($bit) = $dbh->selectrow_array(q{SELECT bit FROM userflags WHERE flag = 'plugins'});
+    return 1 unless defined $bit;
+
+    my $code      = $PERMISSIONS[0]{code};
+    my $allowlist = $self->retrieve_data('user_allowlist') // q{};
+    my @listed    = grep { /\A[0-9]+\z/ } split /\s*,\s*/, $allowlist;
+
+    # Choose by whether an allowlist was configured, not by whether any entry
+    # parsed: a list of only unusable entries must grant nobody, never fall
+    # back to granting every plugins_admin holder.
+    my @borrowers;
+    if ( $allowlist =~ /\S/ ) {
+        @borrowers = @{
+            $dbh->selectcol_arrayref(
+                q{SELECT borrowernumber FROM borrowers WHERE borrowernumber IN (} . join( q{,}, ('?') x @listed ) . q{)},
+                undef, @listed
+            )
+        } if @listed;
+    } else {
+        @borrowers = @{
+            $dbh->selectcol_arrayref(
+                q{SELECT borrowernumber FROM user_permissions WHERE module_bit = ? AND code = 'admin'},
+                undef, $bit
+            )
+        };
+    }
+
+    for my $borrowernumber (@borrowers) {
+        $dbh->do(
+            q{INSERT IGNORE INTO user_permissions (borrowernumber, module_bit, code) VALUES (?, ?, ?)},
+            undef, $borrowernumber, $bit, $code
+        );
+    }
+
+    $self->store_data( { user_allowlist => undef, permissions_migrated => 1 } );
+
+    return 1;
+}
+
 sub uninstall {
     my ( $self ) = @_;
+
+    eval { $self->_remove_permissions; 1 } or warn "Could not remove the plugin's permissions: $@";
 
     # Deliberately leave the crontab alone. The jobs are the library's
     # schedule and keep running whether or not this plugin is installed;

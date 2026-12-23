@@ -97,12 +97,40 @@
 
         <ol>
             <li>
-                <label for="patron_allowlist">User allowlist: </label>
-                <select name="patron_allowlist" id="patron_allowlist" multiple="multiple"></select>
-                <input type="hidden" name="user_allowlist" id="user_allowlist" value="[% user_allowlist | html %]" />
-                <div class="hint">
-                    Search and select patrons allowed to use this plugin. Leave empty to allow all staff users.
-                    <br/><strong>Note:</strong> Superlibrarians always have access regardless of this setting.
+                <span class="label">Who can use this plugin: </span>
+                <div>
+                    <p>
+                        Access is controlled by Koha staff permissions, not a list kept here.
+                        Staff with <code>plugins_admin</code> can <strong>view</strong> jobs, scripts and
+                        crontab versions. To also <strong>add, change, migrate, enable, disable, delete and
+                        restore</strong>, they need the <code>[% write_permission | html %]</code> permission
+                        under <em>Plugins</em> on their patron permissions page.
+                        Superlibrarians and staff with the whole <em>Plugins</em> permission can do both.
+                    </p>
+                    [% IF permission_holders.size %]
+                    <table class="table table-striped table-sm" id="permission_holders">
+                        <caption>Staff who can change the crontab</caption>
+                        <thead><tr><th>Staff</th><th>Because they have</th></tr></thead>
+                        <tbody>
+                        [% FOREACH holder IN permission_holders %]
+                            <tr>
+                                <td><a href="/cgi-bin/koha/members/member-flags.pl?member=[% holder.borrowernumber | uri %]">[% holder.name | html %]</a></td>
+                                <td>
+                                    [% IF holder.via == 'superlibrarian' %]Superlibrarian
+                                    [% ELSIF holder.via == 'plugins' %]The whole Plugins permission
+                                    [% ELSE %]<code>[% write_permission | html %]</code>
+                                    [% END %]
+                                </td>
+                            </tr>
+                        [% END %]
+                        </tbody>
+                    </table>
+                    <div class="hint">
+                        Staff granted <code>[% write_permission | html %]</code> also need <code>plugins_admin</code> to open the plugin.
+                    </div>
+                    [% ELSE %]
+                    <p>No staff can change the crontab yet.</p>
+                    [% END %]
                 </div>
             </li>
             <li>
@@ -148,88 +176,6 @@
             return loadScript("[% select2_init_src | $raw %]");
         }).then(function () {
         $(document).ready(function() {
-                // Initialize patron allowlist select2
-                $("#patron_allowlist").kohaSelect({
-                    width: "50%",
-                    multiple: true,
-                    allowClear: true,
-                    minimumInputLength: 3,
-                    ajax: {
-                        url: "/api/v1/patrons",
-                        delay: 250,
-                        dataType: "json",
-                        headers: {
-                            "x-koha-embed": "library"
-                        },
-                        data: function(params) {
-                            let q = buildPatronSearchQuery(params.term);
-                            let query = {
-                                q: JSON.stringify(q),
-                                _page: params.page,
-                                _order_by: "+me.surname,+me.firstname"
-                            };
-                            return query;
-                        },
-                        processResults: function(data, params) {
-                            let results = [];
-                            data.results.forEach(function(patron) {
-                                patron.id = patron.patron_id;
-                                results.push(patron);
-                            });
-                            return {
-                                results: results,
-                                pagination: { more: data.pagination.more }
-                            };
-                        }
-                    },
-                    templateResult: function(patron) {
-                        if (!patron.patron_id) {
-                            return patron.text;
-                        }
-        
-                        let $patron = $("<div></div>")
-                            .append(
-                                "" +
-                                (patron.surname ? escape_str(patron.surname) + ", " : "") +
-                                (patron.firstname ? escape_str(patron.firstname) + " " : "") +
-                                (patron.cardnumber ? " (" + escape_str(patron.cardnumber) + ")" : "") +
-                                "<small>" +
-                                (patron.library ? ' <span class="ac-library">' + escape_str(patron.library.name) + "</span>" : "") +
-                                "</small>"
-                            );
-                        return $patron;
-                    },
-                    templateSelection: function(patron) {
-                        if (!patron.surname) {
-                            return patron.text;
-                        }
-                        return escape_str(patron.surname) + ", " + escape_str(patron.firstname);
-                    },
-                    placeholder: __("Search for patrons to allow access")
-                });
-        
-                // Load existing patrons if any
-                let existingIds = $("#user_allowlist").val();
-                if (existingIds) {
-                    let patronIds = existingIds.split(/\s*,\s*/);
-                    patronIds.forEach(function(patronId) {
-                        if (patronId) {
-                            $.ajax({
-                                url: "/api/v1/patrons/" + patronId,
-                                dataType: "json"
-                            }).done(function(patron) {
-                                let option = new Option(
-                                    patron.surname + ", " + patron.firstname,
-                                    patron.patron_id,
-                                    true,
-                                    true
-                                );
-                                $("#patron_allowlist").append(option).trigger('change');
-                            });
-                        }
-                    });
-                }
-        
                 // Initialize script policy picker
                 let allScripts = [];
                 let libraryPolicyState = {};
@@ -629,14 +575,6 @@
         
                 // Update hidden fields on form submit
                 $("form").on("submit", function() {
-                    // Handle patron allowlist
-                    let selectedIds = $("#patron_allowlist").val();
-                    if (selectedIds && selectedIds.length > 0) {
-                        $("#user_allowlist").val(selectedIds.join(","));
-                    } else {
-                        $("#user_allowlist").val("");
-                    }
-        
                     // Handle script policy
                     let selectedScripts = $("#script_picker").val() || [];
                     let scriptsPayload = selectedScripts.map(function(path) {
