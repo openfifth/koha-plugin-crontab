@@ -26,6 +26,7 @@ use C4::Context;
 use C4::Log qw( logaction );
 use Koha::Plugin::Com::OpenFifth::Crontab;
 use Koha::Plugin::Com::OpenFifth::Crontab::Cron::File;
+use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access;
 use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Job;
 use Koha::Plugin::Com::OpenFifth::Crontab::Cron::Script;
 use POSIX qw(strftime);
@@ -48,7 +49,7 @@ List all cron jobs
 sub list {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{read}) ) { return $r; }
 
     try {
         my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
@@ -124,7 +125,7 @@ Get a specific cron job
 sub get {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{read}) ) { return $r; }
 
     my $job_id = $c->validation->param('job_id');
 
@@ -182,7 +183,7 @@ Create a new cron job
 sub add {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{write}) ) { return $r; }
 
     my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
     my $logging = $plugin->retrieve_data('enable_logging') // 1;
@@ -302,7 +303,7 @@ Migrate an unmanaged (system) crontab entry into a plugin-managed job
 sub migrate {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{write}) ) { return $r; }
 
     my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
     my $logging = $plugin->retrieve_data('enable_logging') // 1;
@@ -458,7 +459,7 @@ Update an existing cron job
 sub update {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{write}) ) { return $r; }
 
     my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
     my $logging = $plugin->retrieve_data('enable_logging') // 1;
@@ -612,7 +613,7 @@ Delete a cron job
 sub delete {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{write}) ) { return $r; }
 
     my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
     my $logging = $plugin->retrieve_data('enable_logging') // 1;
@@ -685,7 +686,7 @@ Enable a cron job
 sub enable {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{write}) ) { return $r; }
 
     my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
     my $logging = $plugin->retrieve_data('enable_logging') // 1;
@@ -790,7 +791,7 @@ Disable a cron job
 sub disable {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{write}) ) { return $r; }
 
     my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
     my $logging = $plugin->retrieve_data('enable_logging') // 1;
@@ -865,7 +866,7 @@ Download the most recent crontab backup file
 sub backup {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{read}) ) { return $r; }
 
     my $plugin = Koha::Plugin::Com::OpenFifth::Crontab->new;
 
@@ -919,7 +920,7 @@ List all crontab entries (both plugin-managed and system jobs)
 sub list_all {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{read}) ) { return $r; }
 
     try {
         my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
@@ -984,7 +985,7 @@ Get global environment variables from the crontab
 sub get_environment {
     my $c = shift->openapi->valid_input or return;
 
-    if ( my $r = _check_user_allowlist($c) ) { return $r; }
+    if ( my $r = Koha::Plugin::Com::OpenFifth::Crontab::Cron::Access->check($c, q{read}) ) { return $r; }
 
     try {
         my $plugin  = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
@@ -1035,52 +1036,6 @@ sub _fields_error {
 
     $check = $job_model->check_environment_change( $body->{environment}, $existing_environment );
     return $check->{valid} ? undef : $check->{error};
-}
-
-=head3 _check_user_allowlist
-
-Check if the current user is authorized to use the plugin
-
-=cut
-
-sub _check_user_allowlist {
-    my ($c) = @_;
-
-    # Check if user is logged in
-    my $userenv = C4::Context->userenv;
-    unless ( $userenv && $userenv->{number} ) {
-        return $c->render(
-            status  => 401,
-            openapi => { error => "Authentication required" }
-        );
-    }
-
-    # Superlibrarians always have access
-    my $is_superlibrarian = $userenv->{flags} && $userenv->{flags} == 1;
-    return if $is_superlibrarian;
-
-    # Check allowlist if configured
-    my $plugin         = Koha::Plugin::Com::OpenFifth::Crontab->new( {} );
-    my $user_allowlist = $plugin->retrieve_data('user_allowlist');
-
-    if ($user_allowlist) {
-        my @borrowernumbers = split( /\s*,\s*/, $user_allowlist );
-        my $bn              = $userenv->{number};
-
-        if ( grep( /^$bn$/, @borrowernumbers ) ) {
-            return;
-        }
-        else {
-            return $c->render(
-                status  => 401,
-                openapi =>
-                  { error => "You are not authorised to use this plugin" }
-            );
-        }
-    }
-
-    # If no allowlist is configured, allow access
-    return;
 }
 
 1;

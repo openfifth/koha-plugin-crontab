@@ -25,7 +25,7 @@ Uninstalling the plugin leaves its jobs in the crontab as ordinary cron entries,
 
 The **Versions** tab lists the crontab backups (one per state, newest first), shows what changed against the current crontab, and can restore one. The current crontab is backed up before a restore, so it can be undone. A restore is checked like adding or enabling the jobs in it: a version containing a plugin-managed job that could not be saved today (script no longer permitted by the policy, unsupported command syntax, missing required option, repeated non-repeatable script, job-level environment variable) is refused and the reasons are shown.
 
-Both allowlists can also be configured via the koha-conf.xml file (see below).
+The script policy can also be set from a server file in koha-conf.xml (see below).
 
 **An empty script policy means no scripts can be scheduled.** Nothing is permitted until the policy lists scripts (on the Configure page, or in a server policy file; see below). On a fresh install the plugin seeds a short list of the routine scheduled jobs librarians most often want to control (`runreport.pl`, `longoverdue.pl`, `update_patrons_category.pl`, `process_message_queue.pl`, `holds/holds_reminder.pl`) from [`default-policy.yaml`](Koha/Plugin/Com/OpenFifth/Crontab/default-policy.yaml) inside the plugin. Scripts that can do a lot of damage with the wrong arguments (`cleanup_database.pl`, `gather_print_notices.pl`) are deliberately left out; add them yourself if you want them. The seed happens once, at install time: it can be freely edited from the Configure page afterwards, and upgrading never overwrites a policy you've already configured. If a server policy file is configured, nothing is seeded, because the server policy applies as written.
 
@@ -172,12 +172,6 @@ By default the plugin will use the Koha user's crontab. If this option is set, i
 `<koha_plugin_crontab_script_policy>/etc/koha/plugins/crontab-script-policy.yaml</koha_plugin_crontab_script_policy>`
 If set, points to a YAML file defining a server-enforced ceiling on which scripts may be scheduled and what scheduling constraints apply to them. The library's own Script Policy setting (configured via the Configure page) can only select a subset of what this file allows, can only tighten (never loosen) any `non_repeatable`/`allowed_hours` it sets, and can only add to (never remove from) any `required_options` it sets. If this option is not set, the library's Script Policy setting alone governs, as before.
 
-### koha_plugin_crontab_user_allowlist
-
-`<koha_plugin_crontab_user_allowlist>1,2,3</koha_plugin_crontab_user_allowlist>`
-This option, if set, will allow only the users whose borrowernumbers are listed to access the plugin
-even if the patron has the admin plugins permission.
-
 ## Security Considerations
 
 **IMPORTANT**: This plugin executes shell commands with instance-level permissions. Please observe the following security best practices:
@@ -190,23 +184,24 @@ The script policy limits **which scripts** can be scheduled, and can require opt
 - `cleanup_database.pl` deletes data by age, including Koha's action logs (`--logs`) and sessions. A job with a short retention shortens the audit trail, including the entries this plugin writes when logging is enabled.
 - `gather_print_notices.pl` writes files to whatever directory it is given, anywhere the Koha user can write.
 
-Remove any script from the policy that the people who can use the plugin shouldn't be able to use this way, and keep the user allowlist (below) tight.
+Remove any script from the policy that the people who can use the plugin shouldn't be able to use this way, and keep the permission to change the crontab (below) tight.
 
 ### Permission Management
 
-- **Configure Plugins Permission** (`plugins_tool_configure`): Users with this permission can:
-  - Modify the user allowlist (controlling who can use the plugin)
-  - Modify the command allowlist (controlling which scripts can be executed)
-  - **Recommendation**: Severely restrict this permission to only the most trusted administrators
+Who can do what is decided by Koha staff permissions, under *Plugins* on a staff member's permissions page:
 
-- **Use Administrative Plugins Permission** (`plugins_tool_admin`): Users need only this permission to:
-  - Create, edit, enable/disable, and delete scheduled jobs
-  - Use the plugin's core functionality
-  - **Recommendation**: Grant this permission to staff who need to manage cron jobs
+- **View** needs Koha's own `plugins_admin` permission. It shows jobs, scripts, system entries and crontab versions, and lets the person download a backup. It changes nothing.
+- **Change** also needs this plugin's `crontab_edit` permission, which the plugin adds when installed or upgraded. It allows adding, editing, migrating, enabling, disabling and deleting jobs and restoring a version. Holding `crontab_edit` without `plugins_admin` gives no access at all.
+- Superlibrarians and staff with the whole *Plugins* permission can do both.
+- `plugins_configure` opens the Configure page (script policy, logging, backup retention), which also lists everyone who can change the crontab. **Recommendation**: severely restrict `crontab_edit` and `plugins_configure` to your most trusted administrators.
+
+The same checks apply to the REST API, not just the page.
+
+**Upgrading from a version with the user allowlist:** the allowlist setting is replaced by `crontab_edit`. Staff on the allowlist are granted it. If the allowlist was empty (every `plugins_admin` holder could change jobs) those staff are granted it, so nobody loses access. The unused `koha_plugin_crontab_user_allowlist` option in `koha-conf.xml` never had any effect and is removed from this document. Review who holds `crontab_edit` on the Configure page after upgrading.
 
 ### Additional Security Measures
 
-- **Always configure the user allowlist** to restrict access to trusted staff only
+- **Grant `crontab_edit` sparingly**; most staff who only need to see the schedule need `plugins_admin` alone
 - **Use the command allowlist** to define which scripts and commands are permitted to run
 - **Use absolute paths** for all commands (e.g., `/usr/bin/perl /path/to/script.pl`)
 - **Regular audits**: Review configured jobs periodically to ensure no unauthorized commands are present

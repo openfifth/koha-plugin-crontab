@@ -73,10 +73,19 @@
 
         <h1>Crontab: Administer</h1>
 
+        [% UNLESS can_write %]
+        <div class="alert alert-info" id="read-only-notice">
+            You can view the crontab but not change it. Changing jobs needs the <code>crontab_edit</code> permission
+            (under <em>Plugins</em>); ask a superlibrarian if you need it.
+        </div>
+        [% END %]
+
         <div id="toolbar" class="btn-toolbar">
+            [% IF can_write %]
             <button type="button" data-bs-toggle="modal" data-bs-target="#jobModal" class="btn btn-primary" id="newjob">
                 <i class="fa fa-plus"></i> New Job
             </button>
+            [% END %]
             <button type="button" id="backup_now" class="btn btn-default">
                 <i class="fa fa-download"></i> Download Backup
             </button>
@@ -482,7 +491,7 @@
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-default" id="backup-download"><i class="fa fa-download"></i> Download</button>
-                    <button type="button" class="btn btn-warning" id="backup-restore"><i class="fa fa-undo"></i> Restore this version</button>
+                    [% IF can_write %]<button type="button" class="btn btn-warning" id="backup-restore"><i class="fa fa-undo"></i> Restore this version</button>[% END %]
                     <button type="button" class="btn btn-default" data-bs-dismiss="modal">Close</button>
                 </div>
             </div>
@@ -497,6 +506,9 @@
 [% SET datatables_init_src = Asset.js("js/datatables.js").match('src="([^"]+)"').0 %]
 <script nonce="[% Koha.CSPNonce | $raw %]">
     document.addEventListener("DOMContentLoaded", function () {
+        // Mirrors the server, which is what actually refuses writes: this only
+        // hides controls that would fail.
+        const canWrite = [% can_write ? 'true' : 'false' %];
         function loadScript(src) {
             return new Promise(function (resolve, reject) {
                 let script = document.createElement("script");
@@ -826,7 +838,7 @@
                         commandHtml = '<div>' + stepCommandHtml(steps[0]) + '</div>';
                     }
 
-                    let actions = `
+                    let actions = !canWrite ? '' : `
                         <button class="btn btn-xs btn-primary edit-job" data-job-id="${job.id}">
                             <i class="fa fa-edit"></i> Edit
                         </button>
@@ -1257,7 +1269,9 @@
                         let escapedCommandAttr = entry.command.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
                         let commentsAttr = encodeURIComponent(JSON.stringify(entry.comments || []));
                         // Only entries for scripts the policy permits can be migrated
-                        let migrateHtml = entry.migratable
+                        let migrateHtml = !canWrite
+                            ? ''
+                            : entry.migratable
                             ? '<button class="btn btn-xs btn-success migrate-job" data-schedule="' + escapedScheduleAttr + '" data-command="' + escapedCommandAttr + '" data-comments="' + commentsAttr + '">' +
                                 '<i class="fa fa-arrow-right"></i> Migrate</button>'
                             : '<span class="text-muted small">Not an approved script</span>';
@@ -1426,7 +1440,7 @@
                     let actions =
                         '<button type="button" class="btn btn-xs btn-info view-backup" data-name="' + name + '"><i class="fa fa-eye"></i> Compare</button> ' +
                         '<button type="button" class="btn btn-xs btn-default download-backup" data-name="' + name + '" title="Download"><i class="fa fa-download"></i></button> ' +
-                        (backup.current ? '' : '<button type="button" class="btn btn-xs btn-warning restore-backup" data-name="' + name + '"><i class="fa fa-undo"></i> Restore</button>');
+                        (backup.current || !canWrite ? '' : '<button type="button" class="btn btn-xs btn-warning restore-backup" data-name="' + name + '"><i class="fa fa-undo"></i> Restore</button>');
 
                     backupsTable.row.add([saved, backup.jobs, backup.enabled_jobs, backup.entries, formatBytes(backup.size), actions]);
                 });

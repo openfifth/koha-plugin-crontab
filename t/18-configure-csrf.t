@@ -47,7 +47,6 @@ sub run_configure {
 my %attack = (
     backup_retention => 77,
     enable_logging   => 'No',
-    user_allowlist   => '',
     script_policy    => '{"scripts":[{"path":"runreport.pl"}]}',
 );
 
@@ -85,8 +84,7 @@ is_deeply( [ map { $_->{path} } @{ Load( $ok2->{stored}[0]{script_policy} )->{sc
 {
     ( $rendered, $went_home, @stored ) = ( 0, 0 );
     local $ENV{REQUEST_METHOD} = 'POST';
-    my $cgi = CGI->new('op=cud-save&backup_retention=15&script_policy=%7B%22scripts%22%3A%5B%5D%7D'
-        . '&user_allowlist=1&user_allowlist=injected_key&user_allowlist=injected_value'
+    my $cgi = CGI->new('op=cud-save&backup_retention=15&backup_retention=injected_key&backup_retention=injected_value&script_policy=%7B%22scripts%22%3A%5B%5D%7D'
         . '&enable_logging=Yes&enable_logging=other_key&enable_logging=other_value');
     my $plugin = $plugin_module->new( { cgi => $cgi } );
     ( $rendered, $went_home, @stored ) = ( 0, 0 );
@@ -95,10 +93,10 @@ is_deeply( [ map { $_->{path} } @{ Load( $ok2->{stored}[0]{script_policy} )->{sc
     is( scalar @stored, 1, 'repeated parameters: settings stored once' );
     is_deeply(
         [ sort keys %{ $stored[0] } ],
-        [qw(backup_retention enable_logging script_policy user_allowlist)],
+        [qw(backup_retention enable_logging script_policy)],
         'repeated parameters: only the expected settings keys are stored'
     );
-    is( $stored[0]{user_allowlist}, '1',   'repeated parameters: user_allowlist takes a single value' );
+    is( $stored[0]{backup_retention}, 15, 'repeated parameters: backup_retention takes a single value' );
     is( $stored[0]{enable_logging}, 'Yes', 'repeated parameters: enable_logging takes a single value' );
 }
 
